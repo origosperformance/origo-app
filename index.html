@@ -1073,7 +1073,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '20/11/2026 · 42';
+  const VERSION_APP = '28/11/2026 · 44';
 
   const CUPO = 4; // personas por turno
   // Control diario de los clientes PRO (wellness, TQR y RPE): apagado por ahora.
@@ -1297,9 +1297,9 @@
   // (horas de inicio). Cada turno dura DURACION_TURNO_MIN, así que dos horarios
   // seguidos se pisan (el de 8:00 y el de 8:30 comparten media hora): cada uno
   // tiene su propio cupo, pero un cliente no puede anotarse en dos que se pisen.
-  const PRIMER_TURNO = '08:00';
-  const ULTIMO_TURNO = '19:00'; // último horario que se puede reservar
-  const MINUTOS_ENTRE_TURNOS = 30;
+  const PRIMER_TURNO = '07:30';
+  const ULTIMO_TURNO = '18:00'; // último horario que se puede reservar
+  const MINUTOS_ENTRE_TURNOS = 45;
   const DURACION_TURNO_MIN = 60;
   function minutosDe(hora) {
     const [h, m] = String(hora).split(':');
