@@ -1073,7 +1073,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '28/11/2026 · 44';
+  const VERSION_APP = '28/11/2026 · 46';
 
   const CUPO = 4; // personas por turno
   // Control diario de los clientes PRO (wellness, TQR y RPE): apagado por ahora.
@@ -1293,13 +1293,16 @@
       </div>`;
   }
   // ---------------- Horarios de los turnos ----------------
-  // Un turno empieza cada MINUTOS_ENTRE_TURNOS, del PRIMER_TURNO al ULTIMO_TURNO
-  // (horas de inicio). Cada turno dura DURACION_TURNO_MIN, así que dos horarios
-  // seguidos se pisan (el de 8:00 y el de 8:30 comparten media hora): cada uno
+  // Los turnos se arman por tramos: a la mañana cada 45 minutos y a la tarde
+  // cada media hora (horas de inicio, la última incluida). Cada turno dura
+  // DURACION_TURNO_MIN, así que dos horarios seguidos pueden pisarse: cada uno
   // tiene su propio cupo, pero un cliente no puede anotarse en dos que se pisen.
-  const PRIMER_TURNO = '07:30';
-  const ULTIMO_TURNO = '18:00'; // último horario que se puede reservar
-  const MINUTOS_ENTRE_TURNOS = 45;
+  const TRAMOS = [
+    { desde: '07:45', hasta: '12:15', cada: 45 }, // mañana
+    { desde: '14:00', hasta: '18:00', cada: 30 }, // tarde
+  ];
+  // Días en que la tarde termina más tarde (día de la semana: 3 = miércoles)
+  const ULTIMO_TURNO_ESPECIAL = { 3: '19:00' };
   const DURACION_TURNO_MIN = 60;
   function minutosDe(hora) {
     const [h, m] = String(hora).split(':');
@@ -1308,14 +1311,40 @@
   function horaDeMinutos(min) {
     return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
   }
-  const HORARIOS = [];
-  for (let m = minutosDe(PRIMER_TURNO); m <= minutosDe(ULTIMO_TURNO); m += MINUTOS_ENTRE_TURNOS) HORARIOS.push(horaDeMinutos(m));
+  // Horarios de un día de la semana (0 = domingo … 6 = sábado)
+  const HORARIOS_POR_DIA = {};
+  for (let w = 0; w <= 6; w++) {
+    const lista = [];
+    TRAMOS.forEach((t, i) => {
+      const hasta = (i === TRAMOS.length - 1 && ULTIMO_TURNO_ESPECIAL[w]) || t.hasta;
+      for (let m = minutosDe(t.desde); m <= minutosDe(hasta); m += t.cada) lista.push(horaDeMinutos(m));
+    });
+    HORARIOS_POR_DIA[w] = lista;
+  }
+  // Turno opcional de las 7:00: se activa desde Planes → "Horario de apertura"
+  // (fila 'abrir_temprano' en la tabla config, valor 1 = activado).
+  const TURNO_TEMPRANO = '07:00';
+  const CLAVE_TEMPRANO = 'abrir_temprano';
+  function abreTemprano() {
+    const cfg = state && state.data && state.data.config;
+    return !!(cfg && cfg.some(c => c.clave === CLAVE_TEMPRANO && Number(c.valor) === 1));
+  }
+  function horariosDiaSemana(w) {
+    const lista = HORARIOS_POR_DIA[w] || [];
+    return abreTemprano() ? [TURNO_TEMPRANO].concat(lista) : lista;
+  }
+  // Todos los horarios posibles de la semana, según si se abre a las 7:00 o no
+  function horariosTodos() {
+    const base = [...new Set(Object.values(HORARIOS_POR_DIA).flat())].sort();
+    return abreTemprano() ? [TURNO_TEMPRANO].concat(base) : base;
+  }
+  function horariosDe(fechaIso) { return horariosDiaSemana(new Date(fechaIso + 'T00:00:00').getDay()); }
   // Los horarios de la grilla más los de turnos que ya estaban reservados fuera
   // de ella (por ejemplo, a las 19 de antes de achicar el horario), para que
   // administración los siga viendo y pueda marcarlos o cancelarlos.
   function horariosConExtras(reservasDelDia) {
-    const extras = reservasDelDia.map(r => String(r.hora).slice(0, 5)).filter(h => !HORARIOS.includes(h));
-    return [...new Set(HORARIOS.concat(extras))].sort();
+    const extras = reservasDelDia.map(r => String(r.hora).slice(0, 5)).filter(h => !horariosTodos().includes(h));
+    return [...new Set(horariosTodos().concat(extras))].sort();
   }
   // true si dos turnos distintos del mismo día se pisan en el tiempo
   function seSuperponen(hora1, hora2) {
@@ -1690,7 +1719,7 @@
     return { desde: hhmm(Math.floor(v / 10000)), hasta: hhmm(v % 10000) };
   }
   function horarioAbierto(fechaIso, hora) {
-    if (!HORARIOS.includes(String(hora).slice(0, 5))) return false; // fuera del horario de funcionamiento
+    if (!horariosDe(fechaIso).includes(String(hora).slice(0, 5))) return false; // fuera del horario de funcionamiento
     const e = horarioEspecial(fechaIso);
     if (!e) return true;
     if (e.cerrado) return false;
@@ -1740,7 +1769,7 @@
     return cfg.filter(c => String(c.clave).startsWith(pref) && Number(c.valor) === 1).map(c => {
       const [dia, hhmm] = String(c.clave).slice(pref.length).split('_');
       return { dia: parseInt(dia, 10), hora: String(hhmm).slice(0, 2) + ':' + String(hhmm).slice(2, 4) };
-    }).filter(f => f.dia >= 1 && f.dia <= 5 && HORARIOS.includes(f.hora))
+    }).filter(f => f.dia >= 1 && f.dia <= 5 && horariosDiaSemana(f.dia).includes(f.hora))
       .sort((a, b) => a.dia - b.dia || a.hora.localeCompare(b.hora));
   }
   function textoFijos(fijos) {
@@ -1951,7 +1980,7 @@
   // Primer día de la semana reservable que todavía tiene algún horario por delante
   function primerDiaConTurnos() {
     const dias = bookableWeekdays();
-    const conTurnos = dias.find(d => HORARIOS.some(h => !turnoYaEmpezo(isoDate(d), h) && horarioAbierto(isoDate(d), h)));
+    const conTurnos = dias.find(d => horariosTodos().some(h => !turnoYaEmpezo(isoDate(d), h) && horarioAbierto(isoDate(d), h)));
     return isoDate(conTurnos || dias[0]);
   }
 
@@ -2540,6 +2569,16 @@
 
     return `
         <p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>
+        <div class="cuota-card">
+          <div class="cuota-top">
+            <div class="cuota-nombre">Horario de apertura</div>
+            <span class="pill ${abreTemprano() ? 'pill-green' : 'pill-amber'}">${abreTemprano() ? 'Desde las 7:00' : 'Desde las 7:45'}</span>
+          </div>
+          <div class="pago-detalle" style="line-height:1.5; margin-bottom:10px;">${abreTemprano()
+            ? 'Está activado el turno de las 7:00 de lunes a viernes.'
+            : 'El primer turno es a las 7:45. Podés sumar un turno a las 7:00 de lunes a viernes.'}</div>
+          <button class="slot-btn" id="tempranoBtn" style="width:100%;">${abreTemprano() ? 'Sacar el turno de las 7:00' : 'Abrir a las 7:00'}</button>
+        </div>
         ${planesHtml}
         <div class="cuota-card">
           <div class="cuota-top">
@@ -3110,8 +3149,9 @@
     const marcados = Object.keys(editando).filter(k => editando[k]).length;
     const limite = limiteSemanalDe(c);
     const cabecera = '<div></div>' + [1, 2, 3, 4, 5].map(d => `<div class="sg-head">${DIAS_CORTO[d]}</div>`).join('');
-    const filas = HORARIOS.map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
+    const filas = horariosTodos().map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
       const k = d + '|' + hora;
+      if (!horariosDiaSemana(d).includes(hora)) return '<div></div>'; // ese día no hay turno a esa hora
       return `<button class="fijo-celda ${editando[k] ? 'on' : ''}" data-fijo-celda="${k}" aria-label="${DIAS_SEMANA[d]} ${hora}" aria-pressed="${editando[k] ? 'true' : 'false'}">${editando[k] ? '✓' : ''}</button>`;
     }).join('')).join('');
     return `
@@ -4003,7 +4043,7 @@
     if (vista === 'semana') {
       const cabecera = '<div></div>' + dias.map(d => `
           <div class="sg-head ${isoDate(d) === hoyIso ? 'hoy' : ''}">${DIAS_CORTO[d.getDay()]}<b>${d.getDate()}</b></div>`).join('');
-      const filas = HORARIOS.map(hora => `<div class="sg-hora">${hora}</div>` + dias.map(d => {
+      const filas = horariosTodos().map(hora => `<div class="sg-hora">${hora}</div>` + dias.map(d => {
         const iso = isoDate(d);
         const nn = cuantos(iso, hora);
         const alfa = nn === 0 ? 0 : Math.min(1, 0.14 + 0.86 * nn / CUPO);
@@ -4162,7 +4202,7 @@
       };
       horariosConExtras(delDia).forEach(h => {
         const conGente = delDia.some(r => String(r.hora).slice(0, 5) === h);
-        if (!HORARIOS.includes(h)) { volcar(); html += fila(h); return; } // turno viejo fuera del horario
+        if (!horariosDe(fecha).includes(h)) { if (conGente) { volcar(); html += fila(h); } return; } // fuera del horario de ese día
         if (!conGente && state.anotarEn !== h) {
           if (horarioAbierto(fecha, h)) libres.push(h);
           return;
@@ -4197,7 +4237,7 @@
     const ed = state.diaEditando && state.diaEditando.fecha === fecha ? state.diaEditando : null;
     let html;
     if (ed) {
-      const opcionesHora = (sel) => HORARIOS.map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
+      const opcionesHora = (sel) => horariosDe(fecha).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
       html = `
         <div class="dia-editor">
           <div class="cuota-nombre" style="margin-bottom:10px;">Horario del ${fechaLarga(fecha).toLowerCase()}</div>
@@ -4232,7 +4272,7 @@
     const fuera = turnosFueraDeHorario(data, fecha);
     if (fuera.length && !ed) {
       const que = esp && esp.cerrado ? 'ORIGO va a estar cerrado' : esp ? 'abrimos solo de ' + esp.desde + ' a ' + esp.hasta
-        : 'el último turno es a las ' + ULTIMO_TURNO;
+        : 'el último turno es a las ' + horariosDe(fecha).slice(-1)[0];
       html += `
         <div class="cuota-card pendiente-card" style="margin-top:8px;">
           <div class="cuota-nombre" style="margin-bottom:6px;">${fuera.length === 1 ? '1 turno quedó' : fuera.length + ' turnos quedaron'} fuera de horario</div>
@@ -4362,7 +4402,7 @@
       const esp = horarioEspecial(el.dataset.diaEditar);
       state.diaEditando = { fecha: el.dataset.diaEditar,
         tipo: !esp ? 'especial' : esp.cerrado ? 'cerrado' : 'especial',
-        desde: esp && esp.desde ? esp.desde : HORARIOS[0], hasta: esp && esp.hasta ? esp.hasta : '12:00' };
+        desde: esp && esp.desde ? esp.desde : horariosDe(el.dataset.diaEditar)[0], hasta: esp && esp.hasta ? esp.hasta : '12:15' };
       renderApp();
     });
     on('[data-dia-tipo]', el => { state.diaEditando.tipo = el.dataset.diaTipo; renderApp(); });
@@ -4781,8 +4821,7 @@
   // cada una alcanza con tocar estas horas.
   const FRANJAS = [
     { nombre: 'Mañana', desde: 0,  hasta: 12 },
-    { nombre: 'Tarde',  desde: 13, hasta: 18 },
-    { nombre: 'Noche',  desde: 19, hasta: 23 },
+    { nombre: 'Tarde',  desde: 13, hasta: 23 },
   ];
   // Con esta cantidad de lugares libres (o menos) el horario se marca en ámbar ("últimos lugares")
   const POCOS_LUGARES = 2;
@@ -4874,7 +4913,7 @@
 
     // Los horarios que ya empezaron no se muestran (solo afecta al día de hoy)
     const especial = horarioEspecial(selectedDate);
-    const visibles = HORARIOS.filter(h => !turnoYaEmpezo(selectedDate, h) && horarioAbierto(selectedDate, h));
+    const visibles = horariosTodos().filter(h => !turnoYaEmpezo(selectedDate, h) && horarioAbierto(selectedDate, h));
     // Todos los horarios se pueden tocar, aunque estén completos: así se ve quién va
     const infoSlot = (hora) => {
       const ocupados = ocupadosEnTurno(data, selectedDate, hora, cliente.dni);
@@ -5278,6 +5317,19 @@
       }
 
       if (state.adminTab === 'planes') {
+        const tempranoBtn = document.getElementById('tempranoBtn');
+        if (tempranoBtn) tempranoBtn.onclick = () => confirmarEnDosToques(tempranoBtn, 'Tocá de nuevo para confirmar', async () => {
+          tempranoBtn.disabled = true;
+          const activar = !abreTemprano();
+          const existe = state.data.config.some(c => c.clave === CLAVE_TEMPRANO);
+          const res = existe
+            ? await sb.from('config').update({ valor: activar ? 1 : 0 }).eq('clave', CLAVE_TEMPRANO)
+            : await sb.from('config').insert({ clave: CLAVE_TEMPRANO, valor: activar ? 1 : 0 });
+          await refreshData();
+          showToast(res.error ? 'No se pudo cambiar el horario. Probá de nuevo.'
+            : activar ? 'Listo: ya se puede reservar a las 7:00.' : 'Listo: el primer turno vuelve a ser a las 7:45.');
+          renderApp();
+        });
         root.querySelectorAll('[data-guardar-plan]').forEach(btn => {
           btn.onclick = () => {
             const id = btn.dataset.guardarPlan;
