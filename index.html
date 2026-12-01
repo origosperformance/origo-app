@@ -1073,7 +1073,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '30/11/2026 · 48';
+  const VERSION_APP = '30/11/2026 · 49';
 
   const CUPO = 3; // personas por turno
   // Control diario de los clientes PRO (wellness, TQR y RPE): apagado por ahora.
@@ -1771,6 +1771,29 @@
       && !horarioAbierto(fechaIso, r.hora) && !turnoYaEmpezo(r.fecha, r.hora));
   }
 
+  // Los turnos de clientes nuevos NO van en la tabla "reservas": la base solo
+  // acepta ahí DNIs de clientes cargados. Se guardan en "config", una fila por
+  // turno: 'turnonuevo_<AAAA-MM-DD>_<HHMM>_<código del cliente nuevo>' con valor 1.
+  // Al leer los datos se suman a la lista de reservas como si fueran una más
+  // (con id 'cfg:<clave>'), así cuentan para el cupo y se ven en Turnos.
+  const CLAVE_TURNO_NUEVO = 'turnonuevo_';
+  const PREFIJO_ID_NUEVO = 'cfg:';
+  function esTurnoNuevoCfg(id) { return String(id || '').startsWith(PREFIJO_ID_NUEVO); }
+  function claveTurnoNuevo(fecha, hora, codigo) { return CLAVE_TURNO_NUEVO + fecha + '_' + String(hora).replace(':', '') + '_' + codigo; }
+  function reservasDeNuevos(config) {
+    return (config || []).filter(c => String(c.clave).startsWith(CLAVE_TURNO_NUEVO) && Number(c.valor) === 1).map(c => {
+      const resto = String(c.clave).slice(CLAVE_TURNO_NUEVO.length);
+      const fecha = resto.slice(0, 10), hhmm = resto.slice(11, 15), dni = resto.slice(16);
+      return { id: PREFIJO_ID_NUEVO + c.clave, dni, fecha, hora: hhmm.slice(0, 2) + ':' + hhmm.slice(2), estado: 'reservado',
+        creadoEn: null, canceladoEn: null, porAdmin: true };
+    }).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.fecha) && esProspecto(r.dni));
+  }
+  async function borrarFilaConfig(clave) {
+    const res = await sb.from('config').update({ valor: 0 }).eq('clave', clave);
+    if (!res.error) await sb.from('config').delete().eq('clave', clave);
+    return res;
+  }
+
   // ---------------- Turnos fijos ----------------
   // Administración le marca a un cliente los días y horarios que viene fijo.
   // La app le reserva sola esos turnos en las semanas que se pueden reservar
@@ -2102,6 +2125,7 @@
 
   // Cancela una reserva dejando anotado cuándo (si la base ya tiene esa columna)
   async function marcarCancelada(id) {
+    if (esTurnoNuevoCfg(id)) return borrarFilaConfig(String(id).slice(PREFIJO_ID_NUEVO.length));
     if (state.data && state.data.novedadesCompletas !== false) {
       const r = await sb.from('reservas').update({ estado: 'cancelado', cancelado_en: new Date().toISOString() }).eq('id', id);
       if (!r.error) return r;
@@ -2263,6 +2287,7 @@
         id: r.id, dni: r.dni, fecha: r.fecha, tipo: r.tipo, valor: Number(r.valor), detalle: r.detalle || {}, creadoEn: r.creado_en,
       })),
     };
+    state.data.reservas = state.data.reservas.concat(reservasDeNuevos(state.data.config));
     if (registrosProRes.error) console.warn('Tabla registros_pro no disponible:', registrosProRes.error.message || registrosProRes.error);
     ultimaLectura = Date.now();
     // El cliente que tiene la sesión abierta pasa a ser el de los datos nuevos
@@ -2331,7 +2356,8 @@
     // Si mientras tanto salió una lectura completa, vale esa
     if (!res || res.error || !res.data || turno !== refreshTurno || !state.data) return false;
     if (res.data.length >= FILAS_POR_PEDIDO) return false; // demasiadas para una sola página: que lo resuelva la lectura completa
-    state.data.reservas = state.data.reservas.filter(r => r.fecha < desde).concat(res.data.map(reservaDbToJs));
+    state.data.reservas = state.data.reservas.filter(r => r.fecha < desde).concat(res.data.map(reservaDbToJs))
+      .concat(reservasDeNuevos(state.data.config).filter(r => r.fecha >= desde));
     return true;
   }
 
@@ -4363,10 +4389,25 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       return;
     }
     const nueva = { id: 'r' + Date.now() + Math.random().toString(36).slice(2,7), dni, fecha, hora, estado: 'reservado' };
-    // "por_admin" deja registrado que lo anotó administración (si la base ya tiene esa columna)
-    let res = state.data.novedadesCompletas === false ? null : await sb.from('reservas').insert({ ...nueva, por_admin: true });
-    if (!res || res.error) res = await sb.from('reservas').insert(nueva);
-    if (res.error) { showToast('No se pudo anotar' + (res.error.message ? ': ' + res.error.message : '.')); console.error(res.error); return; }
+    let res;
+    if (esProspecto(dni)) {
+      // Cliente nuevo sin cuenta: el turno se guarda en "config" (ver reservasDeNuevos)
+      const clave = claveTurnoNuevo(fecha, hora, dni);
+      nueva.id = PREFIJO_ID_NUEVO + clave;
+      res = await sb.from('config').insert({ clave, valor: 1 });
+      if (res.error) res = await sb.from('config').update({ valor: 1 }).eq('clave', clave);
+    } else {
+      // "por_admin" deja registrado que lo anotó administración (si la base ya tiene esa columna)
+      res = state.data.novedadesCompletas === false ? null : await sb.from('reservas').insert({ ...nueva, por_admin: true });
+      if (!res || res.error) res = await sb.from('reservas').insert(nueva);
+    }
+    if (res.error) {
+      console.error(res.error);
+      state.anotarEn = null;
+      showToast('No se pudo anotar' + (res.error.message ? ': ' + res.error.message : '.'));
+      renderApp(); // que la pantalla no quede trabada
+      return;
+    }
     state.misAcciones['n-' + nueva.id] = true;
     state.anotarEn = null;
     await refreshData();
@@ -6049,9 +6090,20 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     let notaTurnos = '';
     if (state.altaProspecto) {
       const codigo = state.altaProspecto;
+      // Sus turnos (guardados en "config") pasan a ser reservas normales con su DNI
+      let fallaron = 0;
+      const turnosNuevo = reservasDeNuevos(state.data.config).filter(r => r.dni === codigo);
+      for (const r of turnosNuevo) {
+        const nueva = { id: 'r' + Date.now() + Math.random().toString(36).slice(2, 7), dni, fecha: r.fecha, hora: r.hora, estado: 'reservado' };
+        let res = state.data.novedadesCompletas === false ? null : await sb.from('reservas').insert({ ...nueva, por_admin: true });
+        if (!res || res.error) res = await sb.from('reservas').insert(nueva);
+        if (res.error) { fallaron++; console.error(res.error); continue; }
+        state.misAcciones['n-' + nueva.id] = true;
+        await borrarFilaConfig(String(r.id).slice(PREFIJO_ID_NUEVO.length));
+      }
+      // (turnos de antes, si alguno quedó en "reservas" con el código)
       const { error: errTurnos } = await sb.from('reservas').update({ dni }).eq('dni', codigo);
-      const quedan = await contarConDni('reservas', codigo);
-      if (errTurnos || quedan !== 0) {
+      if (errTurnos || fallaron) {
         console.error('No se pudieron pasar los turnos del cliente nuevo:', errTurnos);
         notaTurnos = ' Ojo: sus turnos anotados no se pudieron pasar a su ficha; anotalo de nuevo desde Turnos.';
       } else {
@@ -6113,6 +6165,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
   async function marcarAsistencia(reservaId, valor) {
     const r = state.data.reservas.find(x => x.id === reservaId);
     if (!r) return;
+    if (esTurnoNuevoCfg(r.id)) { showToast('Primero dalo de alta como cliente para marcarle la asistencia.'); return; }
     // "No asistió" tocado de nuevo se deshace (vuelve a contar como asistencia automática).
     // "Asistió" deja la asistencia confirmada a mano.
     let nuevoEstado;
@@ -6242,7 +6295,10 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
   async function reservasFrescasDelDia(fecha) {
     const { data, error } = await sb.from('reservas').select('*').eq('fecha', fecha);
     if (error || !data) { console.error('No se pudo leer el cupo:', error); return null; }
-    return data;
+    let cfg = state.data ? state.data.config : [];
+    const fresca = await sb.from('config').select('*');
+    if (!fresca.error && fresca.data) cfg = fresca.data;
+    return data.concat(reservasDeNuevos(cfg).filter(r => r.fecha === fecha));
   }
 
   // Evita que dos toques seguidos en "Reservar" anoten dos veces
