@@ -1073,9 +1073,9 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '28/11/2026 · 46';
+  const VERSION_APP = '30/11/2026 · 48';
 
-  const CUPO = 4; // personas por turno
+  const CUPO = 3; // personas por turno
   // Control diario de los clientes PRO (wellness, TQR y RPE): apagado por ahora.
   // El plan PRO sigue igual; solo se ocultan "Mi día", la pestaña Pro y la
   // tarjeta de la ficha. Para volver a usarlo alcanza con poner true.
@@ -1311,16 +1311,28 @@
   function horaDeMinutos(min) {
     return String(Math.floor(min / 60)).padStart(2, '0') + ':' + String(min % 60).padStart(2, '0');
   }
-  // Horarios de un día de la semana (0 = domingo … 6 = sábado)
-  const HORARIOS_POR_DIA = {};
-  for (let w = 0; w <= 6; w++) {
-    const lista = [];
-    TRAMOS.forEach((t, i) => {
-      const hasta = (i === TRAMOS.length - 1 && ULTIMO_TURNO_ESPECIAL[w]) || t.hasta;
-      for (let m = minutosDe(t.desde); m <= minutosDe(hasta); m += t.cada) lista.push(horaDeMinutos(m));
-    });
-    HORARIOS_POR_DIA[w] = lista;
+  // Desde el miércoles 2/12/2026: cada 45 minutos, de 7:00 a 12:15 y de 14:00
+  // a 17:45 (los miércoles hasta las 18:30). Los días anteriores usan los TRAMOS de arriba.
+  const CAMBIO_HORARIO = '2026-12-02';
+  const TRAMOS_NUEVOS = [
+    { desde: '07:00', hasta: '12:15', cada: 45 }, // mañana
+    { desde: '14:00', hasta: '18:00', cada: 45 }, // tarde (último turno que entra antes de las 18)
+  ];
+  function armarHorarios(tramos) {
+    const porDia = {};
+    for (let w = 0; w <= 6; w++) {
+      const lista = [];
+      tramos.forEach((t, i) => {
+        const hasta = (i === tramos.length - 1 && ULTIMO_TURNO_ESPECIAL[w]) || t.hasta;
+        for (let m = minutosDe(t.desde); m <= minutosDe(hasta); m += t.cada) lista.push(horaDeMinutos(m));
+      });
+      porDia[w] = lista;
+    }
+    return porDia;
   }
+  const HORARIOS_POR_DIA_VIEJO = armarHorarios(TRAMOS);
+  const HORARIOS_POR_DIA = armarHorarios(TRAMOS_NUEVOS);
+  function rigeHorarioNuevo(fechaIso) { return String(fechaIso) >= CAMBIO_HORARIO; }
   // Turno opcional de las 7:00: se activa desde Planes → "Horario de apertura"
   // (fila 'abrir_temprano' en la tabla config, valor 1 = activado).
   const TURNO_TEMPRANO = '07:00';
@@ -1329,16 +1341,23 @@
     const cfg = state && state.data && state.data.config;
     return !!(cfg && cfg.some(c => c.clave === CLAVE_TEMPRANO && Number(c.valor) === 1));
   }
-  function horariosDiaSemana(w) {
-    const lista = HORARIOS_POR_DIA[w] || [];
+  // Horarios de un día de la semana con el horario nuevo (para los días fijos)
+  function horariosDiaSemana(w) { return HORARIOS_POR_DIA[w] || []; }
+  // Horarios del horario anterior (el turno de las 7:00 era opcional)
+  function horariosViejosDiaSemana(w) {
+    const lista = HORARIOS_POR_DIA_VIEJO[w] || [];
     return abreTemprano() ? [TURNO_TEMPRANO].concat(lista) : lista;
   }
-  // Todos los horarios posibles de la semana, según si se abre a las 7:00 o no
+  // Todos los horarios posibles desde hoy en adelante (para grillas y listas)
   function horariosTodos() {
-    const base = [...new Set(Object.values(HORARIOS_POR_DIA).flat())].sort();
-    return abreTemprano() ? [TURNO_TEMPRANO].concat(base) : base;
+    let listas = Object.values(HORARIOS_POR_DIA);
+    if (!rigeHorarioNuevo(isoDate(ahora()))) listas = listas.concat([0, 1, 2, 3, 4, 5, 6].map(horariosViejosDiaSemana));
+    return [...new Set(listas.flat())].sort();
   }
-  function horariosDe(fechaIso) { return horariosDiaSemana(new Date(fechaIso + 'T00:00:00').getDay()); }
+  function horariosDe(fechaIso) {
+    const w = new Date(fechaIso + 'T00:00:00').getDay();
+    return rigeHorarioNuevo(fechaIso) ? horariosDiaSemana(w) : horariosViejosDiaSemana(w);
+  }
   // Los horarios de la grilla más los de turnos que ya estaban reservados fuera
   // de ella (por ejemplo, a las 19 de antes de achicar el horario), para que
   // administración los siga viendo y pueda marcarlos o cancelarlos.
@@ -2569,7 +2588,7 @@
 
     return `
         <p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>
-        <div class="cuota-card">
+${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Horario de apertura</div>
             <span class="pill ${abreTemprano() ? 'pill-green' : 'pill-amber'}">${abreTemprano() ? 'Desde las 7:00' : 'Desde las 7:45'}</span>
@@ -2578,7 +2597,7 @@
             ? 'Está activado el turno de las 7:00 de lunes a viernes.'
             : 'El primer turno es a las 7:45. Podés sumar un turno a las 7:00 de lunes a viernes.'}</div>
           <button class="slot-btn" id="tempranoBtn" style="width:100%;">${abreTemprano() ? 'Sacar el turno de las 7:00' : 'Abrir a las 7:00'}</button>
-        </div>
+        </div>`}
         ${planesHtml}
         <div class="cuota-card">
           <div class="cuota-top">
@@ -3149,7 +3168,7 @@
     const marcados = Object.keys(editando).filter(k => editando[k]).length;
     const limite = limiteSemanalDe(c);
     const cabecera = '<div></div>' + [1, 2, 3, 4, 5].map(d => `<div class="sg-head">${DIAS_CORTO[d]}</div>`).join('');
-    const filas = horariosTodos().map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
+    const filas = [...new Set(Object.values(HORARIOS_POR_DIA).flat())].sort().map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
       const k = d + '|' + hora;
       if (!horariosDiaSemana(d).includes(hora)) return '<div></div>'; // ese día no hay turno a esa hora
       return `<button class="fijo-celda ${editando[k] ? 'on' : ''}" data-fijo-celda="${k}" aria-label="${DIAS_SEMANA[d]} ${hora}" aria-pressed="${editando[k] ? 'true' : 'false'}">${editando[k] ? '✓' : ''}</button>`;
