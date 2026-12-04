@@ -173,6 +173,11 @@
   .cobro-rapido .pago-registrar { margin-top: 0; }
   .cobro-rapido select, .cobro-rapido input { width: 100%; max-width: 100%; }
 
+  /* Selector de cupo */
+  .cupo-sel { display: inline-flex; align-items: center; gap: 10px; }
+  .cupo-sel b { font-family: 'Oswald', sans-serif; font-size: 22px; min-width: 22px; text-align: center; }
+  .cupo-btn { width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface-2); color: var(--text); font-size: 18px; font-weight: 700; cursor: pointer; }
+
   /* Monto a cobrar editable */
   .pago-monto small { font-size: 11px; color: var(--text-muted); font-weight: 400; }
   .monto-editable {
@@ -1073,9 +1078,34 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '04/12/2026 · 50';
+  const VERSION_APP = '04/12/2026 · 52';
 
   const CUPO = 3; // personas por turno
+  // Días con otro cupo (por ejemplo, feriados con menos horarios)
+  const CUPO_POR_DIA = { '2026-12-05': 4, '2026-12-08': 4 };
+  // El cupo se puede cambiar desde administración y queda en la tabla "config":
+  //  - 'cupo_general' = personas por turno todos los días
+  //  - 'cupo_<AAAA-MM-DD>' = solo ese día (pisa al general)
+  const CLAVE_CUPO = 'cupo_';
+  function valorConfig(clave) {
+    const cfg = typeof state !== 'undefined' && state && state.data && state.data.config;
+    const fila = cfg ? cfg.find(c => c.clave === clave) : null;
+    const v = fila ? Number(fila.valor) : 0;
+    return v > 0 ? v : null;
+  }
+  function cupoGeneral() { return valorConfig(CLAVE_CUPO + 'general') || CUPO; }
+  function cupoDe(fechaIso) { return valorConfig(CLAVE_CUPO + fechaIso) || CUPO_POR_DIA[fechaIso] || cupoGeneral(); }
+  async function guardarCupo(clave, n) {
+    const existe = state.data.config.some(c => c.clave === clave);
+    const res = existe ? await sb.from('config').update({ valor: n }).eq('clave', clave) : await sb.from('config').insert({ clave, valor: n });
+    if (res.error) console.error('No se pudo guardar el cupo:', res.error);
+    return !res.error;
+  }
+  // Selector de cupo: botones − y + con el número en el medio
+  function selectorCupoHtml(id, n) {
+    return `<div class="cupo-sel"><button class="cupo-btn" data-cupo-menos="${id}" aria-label="Uno menos">−</button>
+      <b id="${id}">${n}</b><button class="cupo-btn" data-cupo-mas="${id}" aria-label="Uno más">+</button></div>`;
+  }
   // Control diario de los clientes PRO (wellness, TQR y RPE): apagado por ahora.
   // El plan PRO sigue igual; solo se ocultan "Mi día", la pestaña Pro y la
   // tarjeta de la ficha. Para volver a usarlo alcanza con poner true.
@@ -1894,7 +1924,7 @@
             if (activasDia.some(r => seSuperponen(String(r.hora).slice(0, 5), f.hora))) return;
             if (activasDia.length + nuevas.filter(n => n.dni === c.dni && n.fecha === fecha).length >= MAX_TURNOS_POR_DIA) return;
             const yaEnCola = nuevas.filter(n => n.fecha === fecha && n.hora === f.hora).length;
-            if (ocupadosEnTurno(data, fecha, f.hora, null) + yaEnCola >= CUPO) return; // sin lugar: se vuelve a probar más tarde
+            if (ocupadosEnTurno(data, fecha, f.hora, null) + yaEnCola >= cupoDe(fecha)) return; // sin lugar: se vuelve a probar más tarde
             nuevas.push({ id, dni: c.dni, fecha, hora: f.hora, estado: 'reservado' });
           });
         });
@@ -2387,6 +2417,16 @@
     return true;
   }
 
+  // Botones − y + del cupo (solo cambian el número; se guarda con "Guardar")
+  document.addEventListener('click', (ev) => {
+    const b = ev.target.closest('[data-cupo-menos], [data-cupo-mas]');
+    if (!b) return;
+    const el = document.getElementById(b.dataset.cupoMenos || b.dataset.cupoMas);
+    if (!el) return;
+    const n = parseInt(el.textContent, 10) + (b.dataset.cupoMas ? 1 : -1);
+    el.textContent = Math.max(1, Math.min(20, n));
+  });
+
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') actualizarPorDetras();
   });
@@ -2650,6 +2690,14 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
             : 'El primer turno es a las 7:45. Podés sumar un turno a las 7:00 de lunes a viernes.'}</div>
           <button class="slot-btn" id="tempranoBtn" style="width:100%;">${abreTemprano() ? 'Sacar el turno de las 7:00' : 'Abrir a las 7:00'}</button>
         </div>`}
+        <div class="cuota-card">
+          <div class="cuota-top">
+            <div class="cuota-nombre">Cupo por turno</div>
+            ${selectorCupoHtml('cupoGeneralNum', cupoGeneral())}
+          </div>
+          <div class="pago-detalle" style="line-height:1.5; margin-bottom:10px;">Cuántas personas entran en cada turno, todos los días. Para cambiarlo solo un día, entrá a ese día en Turnos.</div>
+          <button class="slot-btn" id="guardarCupoGeneralBtn" style="width:100%;">Guardar cupo</button>
+        </div>
         ${planesHtml}
         <div class="cuota-card">
           <div class="cuota-top">
@@ -4120,9 +4168,9 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       const filas = horariosTodos().map(hora => `<div class="sg-hora">${hora}</div>` + dias.map(d => {
         const iso = isoDate(d);
         const nn = cuantos(iso, hora);
-        const alfa = nn === 0 ? 0 : Math.min(1, 0.14 + 0.86 * nn / CUPO);
-        return `<button class="sg-celda ${nn >= CUPO ? 'lleno' : ''} ${turnoYaEmpezo(iso, hora) || !horarioAbierto(iso, hora) ? 'pasado' : ''}" data-ir-dia="${iso}" data-ir-hora="${hora}"
-                  style="${nn ? `background:rgba(47,111,237,${alfa.toFixed(2)});` : ''}" aria-label="${fechaLarga(iso)} ${hora}: ${nn} de ${CUPO}">${nn || ''}</button>`;
+        const alfa = nn === 0 ? 0 : Math.min(1, 0.14 + 0.86 * nn / cupoDe(iso));
+        return `<button class="sg-celda ${nn >= cupoDe(iso) ? 'lleno' : ''} ${turnoYaEmpezo(iso, hora) || !horarioAbierto(iso, hora) ? 'pasado' : ''}" data-ir-dia="${iso}" data-ir-hora="${hora}"
+                  style="${nn ? `background:rgba(47,111,237,${alfa.toFixed(2)});` : ''}" aria-label="${fechaLarga(iso)} ${hora}: ${nn} de ${cupoDe(iso)}">${nn || ''}</button>`;
       }).join('')).join('');
       const totalSemana = dias.reduce((sum, d) => sum + cuantos(isoDate(d)), 0);
       return `
@@ -4163,7 +4211,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       const items = delDia.filter(r => r.hora === hora)
         .sort((a, b) => nombreDeDni(data, a.dni).localeCompare(nombreDeDni(data, b.dni), 'es'));
       const empezo = turnoYaEmpezo(fecha, hora);
-      const lleno = items.length >= CUPO;
+      const lleno = items.length >= cupoDe(fecha);
       const anotando = state.anotarEn === hora;
 
       const personas = items.map(r => {
@@ -4254,8 +4302,8 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
         <div class="th" data-th="${hora}">
           <div class="th-top">
             <span class="th-hora">${hora}</span>
-            <span class="th-bar"><i style="width:${Math.min(100, Math.round(items.length / CUPO * 100))}%"></i></span>
-            <span class="th-cuenta">${items.length} de ${CUPO}</span>
+            <span class="th-bar"><i style="width:${Math.min(100, Math.round(items.length / cupoDe(fecha) * 100))}%"></i></span>
+            <span class="th-cuenta">${items.length} de ${cupoDe(fecha)}</span>
             ${botonAnotar}
           </div>
           <div class="th-personas">${personas}</div>
@@ -4298,6 +4346,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
         <p class="turnos-dia" style="margin-bottom:10px;">${fechaCompleta(fecha)}${fecha === hoyIso ? ' (hoy)' : ''}</p>
         ${resumenHtml}
         ${horarioDiaAdminHtml(data, fecha)}
+        ${cupoDiaAdminHtml(fecha)}
         ${delDia.some(r => esPrimeraClase(data, r)) ? `<div class="leyenda"><span><i style="background:var(--nuevo)"></i>Cliente nuevo: todavía no vino a ninguna clase</span></div>` : ''}
         ${filasCompactas()}
         <label class="pago-detalle" style="display:block; margin-top:16px;">Ir a otra fecha
@@ -4367,6 +4416,28 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     return html;
   }
 
+  function cupoDiaAdminHtml(fecha) {
+    const n = cupoDe(fecha);
+    const propio = valorConfig(CLAVE_CUPO + fecha) || CUPO_POR_DIA[fecha];
+    if (state.cupoEditando === fecha) return `
+        <div class="dia-editor">
+          <div class="cuota-nombre" style="margin-bottom:8px;">Cupo del ${fechaLarga(fecha).toLowerCase()}</div>
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:10px;">
+            <span class="pago-detalle">Personas por turno</span>${selectorCupoHtml('cupoDiaNum', n)}
+          </div>
+          <div style="display:flex; gap:8px; margin-top:12px;">
+            <button class="btn btn-primary" data-cupo-dia-guardar="${fecha}" style="flex:1;">Guardar</button>
+            ${propio ? `<button class="btn btn-ghost" data-cupo-dia-general="${fecha}">Volver al general (${cupoGeneral()})</button>` : ''}
+            <button class="btn btn-ghost" data-cupo-cancelar="1">Cancelar</button>
+          </div>
+        </div>`;
+    return `
+        <div class="dia-horario ${propio ? 'especial' : ''}">
+          <span>Cupo: ${n} por turno${propio ? ' (solo este día)' : ''}</span>
+          <button class="cancel-link" data-cupo-editar="${fecha}">Cambiar</button>
+        </div>`;
+  }
+
   async function guardarHorarioDesdeTurnos(fecha) {
     const ed = state.diaEditando;
     if (!ed || ed.fecha !== fecha) return;
@@ -4412,7 +4483,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       renderApp();
       return;
     }
-    if (ocupadosEnTurno({ reservas: frescas }, fecha, hora, null) >= CUPO) {
+    if (ocupadosEnTurno({ reservas: frescas }, fecha, hora, null) >= cupoDe(fecha)) {
       state.anotarEn = null;
       await refreshData();
       showToast('Ese turno ya está completo.');
@@ -4461,7 +4532,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
   // Botones de la pestaña Turnos de administración
   function wireTurnosAdmin(root) {
     const on = (sel, fn) => root.querySelectorAll(sel).forEach(el => { el.onclick = () => fn(el); });
-    const cerrar = () => { state.anotarEn = null; state.reservaAbierta = null; state.cobroAbierto = null; state.diaEditando = null; state.permitirFinde = false; };
+    const cerrar = () => { state.anotarEn = null; state.reservaAbierta = null; state.cobroAbierto = null; state.diaEditando = null; state.permitirFinde = false; state.cupoEditando = null; };
     on('[data-turnos-vista]', el => { state.turnosVista = el.dataset.turnosVista; cerrar(); renderApp(); });
     on('[data-turnos-semana]', el => {
       const d = new Date(fechaAdminTurnos() + 'T00:00:00');
@@ -4489,6 +4560,25 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       renderApp();
     });
     on('.asist-btn[data-asist-id]', el => marcarAsistencia(el.dataset.asistId, el.dataset.asistVal));
+    on('[data-cupo-editar]', el => { state.cupoEditando = el.dataset.cupoEditar; renderApp(); });
+    on('[data-cupo-cancelar]', () => { state.cupoEditando = null; renderApp(); });
+    on('[data-cupo-dia-guardar]', async el => {
+      el.disabled = true;
+      const n = parseInt(document.getElementById('cupoDiaNum').textContent, 10);
+      const ok = await guardarCupo(CLAVE_CUPO + el.dataset.cupoDiaGuardar, n);
+      await refreshData(); state.cupoEditando = null;
+      showToast(ok ? 'Cupo de ese día: ' + n + ' por turno' : 'No se pudo guardar el cupo. Probá de nuevo.');
+      renderApp();
+    });
+    on('[data-cupo-dia-general]', async el => {
+      el.disabled = true;
+      // 0 = sin cupo propio: vale el general (un valor 0 pisa también lo cargado en la app)
+      const f = el.dataset.cupoDiaGeneral;
+      const ok = await guardarCupo(CLAVE_CUPO + f, CUPO_POR_DIA[f] ? cupoGeneral() : 0);
+      await refreshData(); state.cupoEditando = null;
+      showToast(ok ? 'Ese día vuelve al cupo general' : 'No se pudo guardar el cupo. Probá de nuevo.');
+      renderApp();
+    });
     on('[data-abrir-sabado]', el => {
       const f = el.dataset.abrirSabado;
       cerrar();
@@ -5019,7 +5109,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     // Todos los horarios se pueden tocar, aunque estén completos: así se ve quién va
     const infoSlot = (hora) => {
       const ocupados = ocupadosEnTurno(data, selectedDate, hora, cliente.dni);
-      const libres = CUPO - ocupados;
+      const libres = cupoDe(selectedDate) - ocupados;
       const mia = misDelDia.some(r => r.hora === hora);
       let clase, sub;
       if (mia) { clase = 'mio'; sub = 'Tu turno'; }
@@ -5027,7 +5117,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       else {
         clase = libres <= POCOS_LUGARES ? 'pocos' : 'libre';
         // Se ve siempre cuántos hay anotados sobre el cupo ("2 de 4"), sin tener que tocar el horario
-        sub = ocupados + ' de ' + CUPO + ' anotados';
+        sub = ocupados + ' de ' + cupoDe(selectedDate) + ' anotados';
         // (en la grilla no entra "Se superpone" en una línea)
         if (misDelDia.some(r => seSuperponen(r.hora, hora))) { clase += ' nodisp'; sub = DISPOSICION_TURNOS === 'lista' ? 'Se superpone' : 'Se pisa'; }
         else if (!puedeReservar) clase += ' nodisp';
@@ -5044,7 +5134,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     };
     const renglon = (hora) => {
       const i = infoSlot(hora);
-      const pct = Math.min(100, Math.round(i.ocupados / CUPO * 100));
+      const pct = Math.min(100, Math.round(i.ocupados / cupoDe(selectedDate) * 100));
       return `<button class="slot-fila ${i.clase} ${i.elegido}" data-slot="${hora}">
                 <span class="sf-hora">${hora}</span>
                 <span class="sf-barra" aria-hidden="true"><i style="width:${pct}%"></i></span>
@@ -5093,7 +5183,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const anotados = anotadosEnTurno(data, fecha, hora, cliente.dni);
     const listaHtml = `
         <div class="tb-anotados">
-          <div class="tb-titulo">${anotados.length ? `Anotados · ${anotados.length} de ${CUPO}` : 'Todavía no hay nadie anotado'}</div>
+          <div class="tb-titulo">${anotados.length ? `Anotados · ${anotados.length} de ${cupoDe(fecha)}` : 'Todavía no hay nadie anotado'}</div>
           ${anotados.length ? `<div class="tb-chips">${anotados.map(a => `<span class="tb-chip ${a.yo ? 'yo' : ''}">${esc(a.nombre)}</span>`).join('')}</div>` : ''}
         </div>`;
     const mia = data.reservas.find(r => r.dni === cliente.dni && r.fecha === fecha && r.hora === hora && r.estado !== 'cancelado');
@@ -5102,7 +5192,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       detalle = 'Ya tenés este turno';
       accion = `<button class="btn btn-ghost" id="cancelarTurnoBtn" data-id="${mia.id}">Cancelar turno</button>`;
     } else {
-      const libres = CUPO - ocupadosEnTurno(data, fecha, hora, cliente.dni);
+      const libres = cupoDe(fecha) - ocupadosEnTurno(data, fecha, hora, cliente.dni);
       const motivo = libres <= 0 ? 'Turno completo' : motivoNoReservar(cliente, data, fecha, hora);
       aviso = !!motivo;
       detalle = motivo || (libres === 1 ? 'Queda 1 lugar' : 'Quedan ' + libres + ' lugares');
@@ -5419,6 +5509,15 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       }
 
       if (state.adminTab === 'planes') {
+        const cupoBtn = document.getElementById('guardarCupoGeneralBtn');
+        if (cupoBtn) cupoBtn.onclick = async () => {
+          cupoBtn.disabled = true;
+          const n = parseInt(document.getElementById('cupoGeneralNum').textContent, 10);
+          const ok = await guardarCupo(CLAVE_CUPO + 'general', n);
+          await refreshData();
+          showToast(ok ? 'Cupo general: ' + n + ' por turno' : 'No se pudo guardar el cupo. Probá de nuevo.');
+          renderApp();
+        };
         const tempranoBtn = document.getElementById('tempranoBtn');
         if (tempranoBtn) tempranoBtn.onclick = () => confirmarEnDosToques(tempranoBtn, 'Tocá de nuevo para confirmar', async () => {
           tempranoBtn.disabled = true;
@@ -6413,7 +6512,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       renderApp();
       return;
     }
-    if (ocupadosEnTurno({ reservas: antes }, fecha, hora, dni) >= CUPO) {
+    if (ocupadosEnTurno({ reservas: antes }, fecha, hora, dni) >= cupoDe(fecha)) {
       await refreshData();
       showToast('Ese turno se acaba de completar. Elegí otro horario.');
       renderApp();
@@ -6432,7 +6531,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     // quedó pasado de cupo, esta reserva se deshace. (El usuario de prueba no
     // ocupa lugar, así que no puede pasarse.)
     await refreshData();
-    if (!esPrueba(dni) && !state.errorConexion && ocupadosEnTurno(state.data, fecha, hora, dni) > CUPO) {
+    if (!esPrueba(dni) && !state.errorConexion && ocupadosEnTurno(state.data, fecha, hora, dni) > cupoDe(fecha)) {
       await sb.from('reservas').update({ estado: 'cancelado' }).eq('id', nueva.id);
       await refreshData();
       showToast('Ese turno se completó justo antes. Elegí otro horario.');
