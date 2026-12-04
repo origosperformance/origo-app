@@ -1051,6 +1051,21 @@
   .login-screen { background: radial-gradient(90% 45% at 50% 22%, rgba(58, 124, 255, 0.16) 0%, transparent 70%); }
   .toast { border-radius: 12px; box-shadow: var(--sombra); }
   .tag-fijo { border-radius: 999px; }
+
+  /* Calendario de días: números en círculos (como el calendario del celular) */
+  .sem { gap: 4px; }
+  .sem-dia { background: transparent !important; border: none !important; box-shadow: none !important; padding: 4px 0; }
+  .sem-dia .dow { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 6px; }
+  .sem-dia .dnum {
+    width: 46px; height: 46px; line-height: 46px; margin: 0 auto; border-radius: 50%;
+    font-size: 24px; font-weight: 700; background: var(--surface-2); max-width: 100%;
+  }
+  .sem-dia.active .dnum { background: linear-gradient(135deg, #4A8BFF, #2F63E0); color: #fff; box-shadow: 0 6px 16px rgba(58, 124, 255, 0.5); }
+  .sem-dia.active .dow { color: #8DB5FF !important; }
+  .sem-dia.active .cuenta { color: #8DB5FF; }
+  .sem-dia.hoy:not(.active) .dnum { box-shadow: inset 0 0 0 2px var(--green); }
+  .sem-dia.especial:not(.active) .dnum { box-shadow: inset 0 0 0 2px #FFB547; }
+  .sem-dia .cuenta { margin-top: 5px; }
 </style>
 </head>
 <body>
@@ -1078,7 +1093,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '04/12/2026 · 52';
+  const VERSION_APP = '04/12/2026 · 53';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
@@ -4187,7 +4202,8 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const tira = dias.map(d => {
       const iso = isoDate(d);
       const nn = cuantos(iso);
-      return `<button class="sem-dia ${iso === fecha ? 'active' : ''} ${iso === hoyIso ? 'hoy' : ''}" data-turnos-dia="${iso}">
+      const esp = horarioEspecial(iso);
+      return `<button class="sem-dia ${iso === fecha ? 'active' : ''} ${iso === hoyIso ? 'hoy' : ''} ${esp ? (esp.cerrado ? 'cerrado' : 'especial') : ''}" data-turnos-dia="${iso}">
                 <span class="dow">${DIAS_CORTO[d.getDay()]}</span>
                 <span class="dnum">${d.getDate()}</span>
                 <span class="cuenta">${nn ? nn + (nn === 1 ? ' turno' : ' turnos') : ''}</span>
