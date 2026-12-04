@@ -1073,7 +1073,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '30/11/2026 · 49';
+  const VERSION_APP = '04/12/2026 · 50';
 
   const CUPO = 3; // personas por turno
   // Control diario de los clientes PRO (wellness, TQR y RPE): apagado por ahora.
@@ -1727,12 +1727,26 @@
   // valor HHMMHHMM = primer y último turno del día (8001200 = de 08:00 a 12:00).
   // Valor 0 o sin fila = horario normal.
   const CLAVE_DIA = 'dia_';
+  // Días especiales ya cargados en la app (se pueden cambiar desde Turnos).
+  // Sábado y domingo están cerrados salvo que se los abra acá o desde Turnos.
+  const DIAS_ESPECIALES = {
+    '2026-12-05': { desde: '07:00', hasta: '12:15' }, // sábado: solo a la mañana
+    '2026-12-07': { cerrado: true },                  // feriado
+    '2026-12-08': { desde: '07:00', hasta: '12:15' }, // feriado: solo a la mañana
+  };
+  function esFinDeSemana(fechaIso) { return [0, 6].includes(new Date(fechaIso + 'T00:00:00').getDay()); }
+  // true si el día tiene algún turno abierto (sirve para mostrar sábados y domingos abiertos)
+  function diaAbierto(fechaIso) { const e = horarioEspecial(fechaIso); return !(e && e.cerrado); }
   function horarioEspecial(fechaIso) {
     const cfg = state.data && state.data.config;
-    if (!cfg) return null;
-    const fila = cfg.find(c => c.clave === CLAVE_DIA + fechaIso);
+    const fila = cfg ? cfg.find(c => c.clave === CLAVE_DIA + fechaIso) : null;
     const v = fila ? Number(fila.valor) : 0;
-    if (!v) return null;
+    // valor -1 = horario normal elegido a mano (pisa lo cargado en DIAS_ESPECIALES)
+    if (v === -1) return esFinDeSemana(fechaIso) ? { cerrado: true } : null;
+    if (!v) {
+      if (DIAS_ESPECIALES[fechaIso]) return DIAS_ESPECIALES[fechaIso];
+      return esFinDeSemana(fechaIso) ? { cerrado: true } : null;
+    }
     if (v === 1) return { cerrado: true };
     const hhmm = (n) => { const t = String(n).padStart(4, '0'); return t.slice(0, 2) + ':' + t.slice(2); };
     return { desde: hhmm(Math.floor(v / 10000)), hasta: hhmm(v % 10000) };
@@ -1753,9 +1767,14 @@
   async function guardarHorarioDia(fechaIso, e) {
     const clave = CLAVE_DIA + fechaIso;
     const existe = state.data.config.some(c => c.clave === clave);
+    if (!e && DIAS_ESPECIALES[fechaIso]) e = 'normal'; // hay que pisar lo cargado en la app
     if (!e) {
       const res = await sb.from('config').update({ valor: 0 }).eq('clave', clave);
       if (!res.error) await sb.from('config').delete().eq('clave', clave);
+      return !res.error;
+    }
+    if (e === 'normal') {
+      const res = existe ? await sb.from('config').update({ valor: -1 }).eq('clave', clave) : await sb.from('config').insert({ clave, valor: -1 });
       return !res.error;
     }
     const valor = e.cerrado ? 1 : parseInt(e.desde.replace(':', ''), 10) * 10000 + parseInt(e.hasta.replace(':', ''), 10);
@@ -2066,10 +2085,17 @@
   function fullBookableWeek() {
     const monday = primerLunesReservable();
     const out = [];
+    // Un sábado o domingo abierto de esta semana (hoy es fin de semana) también se puede reservar
+    const hoy = todayMidnight();
+    for (let i = 5; i <= 6; i++) {
+      const d = new Date(monday); d.setDate(monday.getDate() - 7 + i);
+      if (d >= hoy && diaAbierto(isoDate(d))) out.push(d);
+    }
     for (let s = 0; s < SEMANAS_RESERVABLES; s++) {
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 7; i++) {
         const d = new Date(monday);
         d.setDate(monday.getDate() + s * 7 + i);
+        if (i >= 5 && !diaAbierto(isoDate(d))) continue; // sábado y domingo solo si se abren
         out.push(d);
       }
     }
@@ -2693,7 +2719,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
 
     // ---- Agenda: los próximos horarios de hoy con quiénes vienen ----
     const AGENDA_MAX = 4;
-    const esFinde = [0, 6].includes(new Date(hoy + 'T00:00:00').getDay());
+    const esFinde = !diaAbierto(hoy);
     const hoyActivas = reservas.filter(r => r.fecha === hoy && r.estado !== 'cancelado');
     // un horario sigue "en curso" mientras no pasó la duración del turno
     const enCurso = (hora) => turnoYaEmpezo(hoy, hora) && !turnoYaEmpezo(hoy, horaDeMinutos(minutosDe(hora) + DURACION_TURNO_MIN));
@@ -4027,8 +4053,9 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     else if (nuevas.length > 1) showToast(nuevas.length + ' novedades en Turnos');
   }
 
-  // Sábado y domingo no hay turnos: se pasa al lunes siguiente
+  // Sábado y domingo no hay turnos (salvo que se abran): se pasa al lunes siguiente
   function aDiaHabil(iso) {
+    if (state.permitirFinde || diaAbierto(iso)) return iso;
     const d = new Date(iso + 'T00:00:00');
     if (d.getDay() === 6) d.setDate(d.getDate() + 2);
     if (d.getDay() === 0) d.setDate(d.getDate() + 1);
@@ -4044,7 +4071,9 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const hoyIso = isoDate(ahora());
     const vista = state.turnosVista === 'semana' ? 'semana' : 'dia';
     const lunes = mondayOf(fecha);
-    const dias = [0, 1, 2, 3, 4].map(i => { const d = new Date(lunes); d.setDate(lunes.getDate() + i); return d; });
+    // Lunes a viernes, más sábado y domingo si están abiertos (o si se está eligiendo uno)
+    const dias = [0, 1, 2, 3, 4, 5, 6].map(i => { const d = new Date(lunes); d.setDate(lunes.getDate() + i); return d; })
+      .filter((d, i) => i < 5 || diaAbierto(isoDate(d)) || isoDate(d) === fecha);
     const activas = reservasReales(data).filter(r => r.estado !== 'cancelado');
     const cuantos = (iso, hora) => activas.filter(r => r.fecha === iso && (hora === undefined || r.hora === hora)).length;
 
@@ -4101,7 +4130,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
         ${novedadesHtml}${faltaSqlHtml}
         ${segHtml}
         ${navHtml}
-        <div class="sg">${cabecera}${filas}</div>
+        <div class="sg" style="grid-template-columns:46px repeat(${dias.length}, 1fr);">${cabecera}${filas}</div>
         <div class="pago-detalle" style="margin-top:12px;">${totalSemana} ${totalSemana === 1 ? 'turno reservado' : 'turnos reservados'} en la semana. El número es la cantidad de personas; cada horario tiene ${CUPO} lugares.</div>
       `;
     }
@@ -4264,7 +4293,8 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
         ${novedadesHtml}${faltaSqlHtml}
         ${segHtml}
         ${navHtml}
-        <div class="sem">${tira}</div>
+        <div class="sem" style="grid-template-columns:repeat(${dias.length}, 1fr);">${tira}</div>
+        ${dias.length < 6 ? `<div style="text-align:right; margin:-8px 0 12px;"><button class="cancel-link" data-abrir-sabado="${isoDate(new Date(lunes.getTime() + 5 * 86400000))}">+ Abrir el sábado</button></div>` : ''}
         <p class="turnos-dia" style="margin-bottom:10px;">${fechaCompleta(fecha)}${fecha === hoyIso ? ' (hoy)' : ''}</p>
         ${resumenHtml}
         ${horarioDiaAdminHtml(data, fecha)}
@@ -4287,7 +4317,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
         <div class="dia-editor">
           <div class="cuota-nombre" style="margin-bottom:10px;">Horario del ${fechaLarga(fecha).toLowerCase()}</div>
           <div class="seg" style="margin-bottom:10px;">
-            <button class="seg-btn ${ed.tipo === 'normal' ? 'active' : ''}" data-dia-tipo="normal">Normal</button>
+            ${esFinDeSemana(fecha) ? '' : `<button class="seg-btn ${ed.tipo === 'normal' ? 'active' : ''}" data-dia-tipo="normal">Normal</button>`}
             <button class="seg-btn ${ed.tipo === 'especial' ? 'active' : ''}" data-dia-tipo="especial">Medio día</button>
             <button class="seg-btn ${ed.tipo === 'cerrado' ? 'active' : ''}" data-dia-tipo="cerrado">Cerrado</button>
           </div>
@@ -4310,7 +4340,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       html = `
         <div class="dia-horario ${esp ? (esp.cerrado ? 'cerrado' : 'especial') : ''}">
           <span>${esc(textoHorarioEspecial(esp))}</span>
-          <button class="cancel-link" data-dia-editar="${fecha}">${esp ? 'Cambiar' : 'Cerrar o medio día'}</button>
+          <button class="cancel-link" data-dia-editar="${fecha}">${esFinDeSemana(fecha) ? 'Cambiar' : esp ? 'Cambiar' : 'Cerrar o medio día'}</button>
         </div>`;
     }
     // Turnos que quedaron fuera del horario: avisar y cancelar
@@ -4349,6 +4379,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const ok = await guardarHorarioDia(fecha, e);
     await refreshData();
     state.diaEditando = null;
+    state.permitirFinde = false;
     showToast(!ok ? 'No se pudo guardar el horario. Probá de nuevo.' : (e ? textoHorarioEspecial(e) : 'Horario normal') + ' el ' + fechaLarga(fecha).toLowerCase());
     renderApp();
   }
@@ -4430,7 +4461,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
   // Botones de la pestaña Turnos de administración
   function wireTurnosAdmin(root) {
     const on = (sel, fn) => root.querySelectorAll(sel).forEach(el => { el.onclick = () => fn(el); });
-    const cerrar = () => { state.anotarEn = null; state.reservaAbierta = null; state.cobroAbierto = null; state.diaEditando = null; };
+    const cerrar = () => { state.anotarEn = null; state.reservaAbierta = null; state.cobroAbierto = null; state.diaEditando = null; state.permitirFinde = false; };
     on('[data-turnos-vista]', el => { state.turnosVista = el.dataset.turnosVista; cerrar(); renderApp(); });
     on('[data-turnos-semana]', el => {
       const d = new Date(fechaAdminTurnos() + 'T00:00:00');
@@ -4458,6 +4489,14 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       renderApp();
     });
     on('.asist-btn[data-asist-id]', el => marcarAsistencia(el.dataset.asistId, el.dataset.asistVal));
+    on('[data-abrir-sabado]', el => {
+      const f = el.dataset.abrirSabado;
+      cerrar();
+      state.permitirFinde = true;
+      state.asistenciasFecha = f;
+      state.diaEditando = { fecha: f, tipo: 'especial', desde: horariosDe(f)[0], hasta: '12:15' };
+      renderApp();
+    });
     on('[data-dia-editar]', el => {
       const esp = horarioEspecial(el.dataset.diaEditar);
       state.diaEditando = { fecha: el.dataset.diaEditar,
@@ -4940,11 +4979,14 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     // Una fila por semana, con su nombre arriba
     const diasReservables = fullBookableWeek();
     let semana = '';
-    for (let i = 0; i < diasReservables.length; i += 5) {
-      const fila = diasReservables.slice(i, i + 5);
+    // Agrupados por semana (de lunes a domingo; sábado y domingo solo si se abren)
+    const porSemana = {};
+    diasReservables.forEach(d => { const k = isoDate(mondayOf(isoDate(d))); (porSemana[k] = porSemana[k] || []).push(d); });
+    Object.keys(porSemana).sort().forEach(k => {
+      const fila = porSemana[k];
       const nombre = nombreSemana(isoDate(fila[0]));
-      semana += `<div class="sem-titulo">${nombre.charAt(0).toUpperCase() + nombre.slice(1)}</div><div class="sem">${fila.map(diaHtml).join('')}</div>`;
-    }
+      semana += `<div class="sem-titulo">${nombre.charAt(0).toUpperCase() + nombre.slice(1)}</div><div class="sem" style="grid-template-columns:repeat(${Math.max(5, fila.length)}, 1fr);">${fila.map(diaHtml).join('')}</div>`;
+    });
 
     // ¿Puede reservar otro turno este día? Si no, por qué.
     const bloqueado = cliente.estado !== 'Activo';
