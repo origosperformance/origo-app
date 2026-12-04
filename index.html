@@ -1066,6 +1066,9 @@
   .sem-dia.hoy:not(.active) .dnum { box-shadow: inset 0 0 0 2px var(--green); }
   .sem-dia.especial:not(.active) .dnum { box-shadow: inset 0 0 0 2px #FFB547; }
   .sem-dia .cuenta { margin-top: 5px; }
+
+  /* Horarios con esquinas más redondeadas, para que combinen con los días en círculo */
+  .slot, .slot-fila { border-radius: 20px !important; }
 </style>
 </head>
 <body>
@@ -1093,7 +1096,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '04/12/2026 · 53';
+  const VERSION_APP = '04/12/2026 · 54';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
