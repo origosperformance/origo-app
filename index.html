@@ -1096,6 +1096,8 @@
     display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; vertical-align: 2px;
     font-size: 12px; font-weight: 700; color: #FFB066; background: rgba(255, 120, 40, 0.15); border: 1px solid rgba(255, 140, 60, 0.45);
   }
+
+  .pill-sincargo { background: rgba(52, 211, 153, 0.16); color: #7EE6BC; border-color: rgba(52, 211, 153, 0.45); }
 </style>
 </head>
 <body>
@@ -1123,7 +1125,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '04/12/2026 · 57';
+  const VERSION_APP = '09/12/2026 · 59';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
@@ -1300,7 +1302,7 @@
     return hola + 'te recordamos que la cuota de ' + mes + ' se paga del ' + formatFechaCorta(cuenta.inicioPlazo) + ' al ' + formatFechaCorta(cuenta.limite) + '.' + fin;
   }
   function botonRecordatorioCuota(data, c) {
-    if (!c || esPrueba(c.dni) || c.estado !== 'Activo') return '';
+    if (!c || esPrueba(c.dni) || esSinCargo(c.dni) || c.estado !== 'Activo') return '';
     const cuenta = cuotaDisplay(data, c.dni);
     if (cuenta.prioridad > 1) return '';
     return botonWhatsapp(c.telefono, mensajeCuota(c, cuenta), 'Recordar cuota');
@@ -1390,7 +1392,7 @@
   // a 17:45 (los miércoles hasta las 18:30). Los días anteriores usan los TRAMOS de arriba.
   const CAMBIO_HORARIO = '2026-12-02';
   const TRAMOS_NUEVOS = [
-    { desde: '07:00', hasta: '12:15', cada: 45 }, // mañana
+    { desde: '07:45', hasta: '12:15', cada: 45 }, // mañana (el de las 7:00 se suma desde Planes o por día)
     { desde: '14:00', hasta: '18:00', cada: 45 }, // tarde (último turno que entra antes de las 18)
   ];
   function armarHorarios(tramos) {
@@ -1416,8 +1418,12 @@
     const cfg = state && state.data && state.data.config;
     return !!(cfg && cfg.some(c => c.clave === CLAVE_TEMPRANO && Number(c.valor) === 1));
   }
-  // Horarios de un día de la semana con el horario nuevo (para los días fijos)
-  function horariosDiaSemana(w) { return HORARIOS_POR_DIA[w] || []; }
+  // Horarios de un día de la semana con el horario nuevo. El turno de las 7:00
+  // se suma para todos los días desde Planes ("Horario de apertura").
+  function horariosDiaSemana(w) {
+    const lista = HORARIOS_POR_DIA[w] || [];
+    return abreTemprano() ? [TURNO_TEMPRANO].concat(lista) : lista;
+  }
   // Horarios del horario anterior (el turno de las 7:00 era opcional)
   function horariosViejosDiaSemana(w) {
     const lista = HORARIOS_POR_DIA_VIEJO[w] || [];
@@ -1425,20 +1431,26 @@
   }
   // Todos los horarios posibles desde hoy en adelante (para grillas y listas)
   function horariosTodos() {
-    let listas = Object.values(HORARIOS_POR_DIA);
+    let listas = [0, 1, 2, 3, 4, 5, 6].map(horariosDiaSemana);
     if (!rigeHorarioNuevo(isoDate(ahora()))) listas = listas.concat([0, 1, 2, 3, 4, 5, 6].map(horariosViejosDiaSemana));
     return [...new Set(listas.flat())].sort();
   }
   function horariosDe(fechaIso) {
     const w = new Date(fechaIso + 'T00:00:00').getDay();
-    return rigeHorarioNuevo(fechaIso) ? horariosDiaSemana(w) : horariosViejosDiaSemana(w);
+    if (!rigeHorarioNuevo(fechaIso)) return horariosViejosDiaSemana(w);
+    const lista = horariosDiaSemana(w);
+    // Un día puntual puede abrir a las 7:00 aunque en general se abra a las 7:45
+    const e = horarioEspecial(fechaIso);
+    if (e && !e.cerrado && e.desde === TURNO_TEMPRANO && !lista.includes(TURNO_TEMPRANO)) return [TURNO_TEMPRANO].concat(lista);
+    return lista;
   }
   // Los horarios de la grilla más los de turnos que ya estaban reservados fuera
   // de ella (por ejemplo, a las 19 de antes de achicar el horario), para que
   // administración los siga viendo y pueda marcarlos o cancelarlos.
-  function horariosConExtras(reservasDelDia) {
-    const extras = reservasDelDia.map(r => String(r.hora).slice(0, 5)).filter(h => !horariosTodos().includes(h));
-    return [...new Set(horariosTodos().concat(extras))].sort();
+  function horariosConExtras(reservasDelDia, fechaIso) {
+    const base = fechaIso ? horariosTodos().concat(horariosDe(fechaIso)) : horariosTodos();
+    const extras = reservasDelDia.map(r => String(r.hora).slice(0, 5));
+    return [...new Set(base.concat(extras))].sort();
   }
   // true si dos turnos distintos del mismo día se pisan en el tiempo
   function seSuperponen(hora1, hora2) {
@@ -1761,6 +1773,27 @@
     return !!cfg && cfg.some(c => c.clave === CLAVE_PRUEBA + dni && Number(c.valor) === 1);
   }
   function clientesReales(data) { return data.clientes.filter(c => !esPrueba(c.dni)); }
+  // Clientes "sin cargo": entrenan y ocupan lugar como cualquiera, pero no pagan
+  // cuota. No figuran en Cuotas ni en lo que falta cobrar, nunca quedan con la
+  // cuota vencida y en su perfil no ven precios ni cuotas. Fila 'sincargo_<dni>'
+  // con valor 1 en la tabla "config"; se marca desde Clientes > Editar.
+  const CLAVE_SIN_CARGO = 'sincargo_';
+  function esSinCargo(dni) {
+    const cfg = state.data && state.data.config;
+    return !!cfg && cfg.some(c => c.clave === CLAVE_SIN_CARGO + dni && Number(c.valor) === 1);
+  }
+  // Los que pagan cuota (sin usuarios de prueba ni clientes sin cargo)
+  function clientesQuePagan(data) { return clientesReales(data).filter(c => !esSinCargo(c.dni)); }
+  async function guardarMarcaSinCargo(dni, marcar) {
+    if (marcar === esSinCargo(dni)) return true;
+    const clave = CLAVE_SIN_CARGO + dni;
+    const existe = state.data.config.some(c => c.clave === clave);
+    let res;
+    if (marcar) res = existe ? await sb.from('config').update({ valor: 1 }).eq('clave', clave) : await sb.from('config').insert({ clave, valor: 1 });
+    else { res = await sb.from('config').update({ valor: 0 }).eq('clave', clave); if (!res.error) await sb.from('config').delete().eq('clave', clave); }
+    if (res.error) { console.error('No se pudo guardar la marca sin cargo:', res.error); return false; }
+    return true;
+  }
   function reservasReales(data) { return data.reservas.filter(r => !esPrueba(r.dni)); }
   function pagosReales(data) { return data.pagos.filter(p => !esPrueba(p.dni)); }
 
@@ -2725,14 +2758,15 @@
 
     return `
         <p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>
-${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
+${`        <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Horario de apertura</div>
             <span class="pill ${abreTemprano() ? 'pill-green' : 'pill-amber'}">${abreTemprano() ? 'Desde las 7:00' : 'Desde las 7:45'}</span>
           </div>
           <div class="pago-detalle" style="line-height:1.5; margin-bottom:10px;">${abreTemprano()
-            ? 'Está activado el turno de las 7:00 de lunes a viernes.'
-            : 'El primer turno es a las 7:45. Podés sumar un turno a las 7:00 de lunes a viernes.'}</div>
+            ? 'Todos los días arrancan a las 7:00.'
+            : 'Todos los días arrancan a las 7:45. Podés sumar el turno de las 7:00 para todos los días.'}
+            Para cambiarlo solo un día, entrá a ese día en Turnos → "Cambiar horario".</div>
           <button class="slot-btn" id="tempranoBtn" style="width:100%;">${abreTemprano() ? 'Sacar el turno de las 7:00' : 'Abrir a las 7:00'}</button>
         </div>`}
         <div class="cuota-card">
@@ -2801,7 +2835,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const bajas = clientes.filter(c => c.estado === 'Baja');
 
     // Solo los activos: a un pausado o a una baja no hay cuota que reclamarle
-    const cuentasDisplay = activos.map(c => cuotaDisplay(data, c.dni));
+    const cuentasDisplay = activos.filter(c => !esSinCargo(c.dni)).map(c => cuotaDisplay(data, c.dni));
     const vencidos = cuentasDisplay.filter(e => e.estado === 'Vencido').length;
     const sinPagos = cuentasDisplay.filter(e => e.estado === 'Sin pagos').length;
     const vencePronto = cuentasDisplay.filter(e => e.prioridad === 1).length;
@@ -2816,7 +2850,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const hoyActivas = reservas.filter(r => r.fecha === hoy && r.estado !== 'cancelado');
     // un horario sigue "en curso" mientras no pasó la duración del turno
     const enCurso = (hora) => turnoYaEmpezo(hoy, hora) && !turnoYaEmpezo(hoy, horaDeMinutos(minutosDe(hora) + DURACION_TURNO_MIN));
-    const horasAgenda = horariosConExtras(hoyActivas).filter(h => hoyActivas.some(r => String(r.hora).slice(0, 5) === h) && (!turnoYaEmpezo(hoy, h) || enCurso(h)));
+    const horasAgenda = horariosConExtras(hoyActivas, hoy).filter(h => hoyActivas.some(r => String(r.hora).slice(0, 5) === h) && (!turnoYaEmpezo(hoy, h) || enCurso(h)));
     const agendaTitulo = esFinde ? 'Hoy no hay turnos' : horasAgenda.length ? 'Próximos turnos de hoy' : 'Hoy';
     const agendaHtml = esFinde ? '' : `
         ${horasAgenda.length ? `<div class="agenda">${horasAgenda.slice(0, AGENDA_MAX).map(h => {
@@ -3000,6 +3034,10 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
               <input type="checkbox" id="fPrueba" style="width:auto;" ${editing&&esPrueba(editing.dni)?'checked':''}>
               Usuario de prueba (para mostrar la app: nunca figura con deuda ni cuenta en los números)
             </label>
+            <label class="span2" style="flex-direction:row; align-items:center; gap:8px;">
+              <input type="checkbox" id="fSinCargo" style="width:auto;" ${editing&&esSinCargo(editing.dni)?'checked':''}>
+              Sin cargo (entrena normal pero no paga cuota: no cuenta en Cuotas y no ve precios)
+            </label>
           </div>
           ${!editing ? `
           <div class="divider"></div>
@@ -3062,6 +3100,8 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const pills = [pillForEstado(c.estado)];
     if (esPrueba(c.dni)) {
       pills.push('<span class="pill pill-amber">Usuario de prueba</span>');
+    } else if (esSinCargo(c.dni)) {
+      pills.push('<span class="pill pill-sincargo">Sin cargo</span>');
     } else if (c.estado !== 'Baja') {
       const cuenta = cuotaDisplay(data, c.dni);
       pills.push(`<span class="pill ${cuenta.pill}">${textoCuotaCorto(cuenta)}</span>`);
@@ -3147,6 +3187,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
 
     const pills = [];
     if (prueba) pills.push('<span class="pill pill-amber">Usuario de prueba</span>');
+    else if (esSinCargo(c.dni)) pills.push('<span class="pill pill-sincargo">Sin cargo</span>');
     else if (c.estado !== 'Baja') {
       pills.push(`<span class="pill ${cuenta.pill}">${textoCuotaCorto(cuenta)}</span>`);
       if (matriculaActiva() && !(c.matricula && c.matricula.pagada)) pills.push('<span class="pill pill-red">Matrícula impaga</span>');
@@ -3248,6 +3289,15 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
           <div class="asis-stat ${racha ? 'racha-on' : ''}"><span class="num">${racha ? '🔥 ' : ''}${racha}</span><span class="lbl">${racha === 1 ? 'semana seguida' : 'semanas seguidas'}</span></div>
         </div>
 
+        ${esSinCargo(c.dni) ? `
+        <div class="cuota-card ficha-card">
+          <div class="cuota-top">
+            <div class="cuota-nombre">Cuota</div>
+            <span class="pill pill-sincargo">Sin cargo</span>
+          </div>
+          <div class="kv-row"><span class="k">Plan</span><span class="v">${esc(c.plan)}</span></div>
+          <div class="pago-detalle" style="line-height:1.5;">No paga cuota: no figura en Cuotas ni en lo que falta cobrar, y puede reservar siempre. En su perfil no ve precios. Para cambiarlo, andá a Editar.</div>
+        </div>` : `
         <div class="cuota-card ficha-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Cuota</div>
@@ -3261,7 +3311,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
           ${matriculaHtml}
           ${botonRecordatorioCuota(data, c) ? `<div class="cuota-acciones">${botonRecordatorioCuota(data, c)}</div>` : ''}
           <button class="slot-btn" data-ir-tab="pagos" style="width:100%; margin-top:10px;">Registrar pago o ver historial</button>
-        </div>
+        </div>`}
 
         <div class="cuota-card ficha-card">
           <div class="cuota-top">
@@ -3315,7 +3365,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const marcados = Object.keys(editando).filter(k => editando[k]).length;
     const limite = limiteSemanalDe(c);
     const cabecera = '<div></div>' + [1, 2, 3, 4, 5].map(d => `<div class="sg-head">${DIAS_CORTO[d]}</div>`).join('');
-    const filas = [...new Set(Object.values(HORARIOS_POR_DIA).flat())].sort().map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
+    const filas = [...new Set([1, 2, 3, 4, 5].map(horariosDiaSemana).flat())].sort().map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
       const k = d + '|' + hora;
       if (!horariosDiaSemana(d).includes(hora)) return '<div></div>'; // ese día no hay turno a esa hora
       return `<button class="fijo-celda ${editando[k] ? 'on' : ''}" data-fijo-celda="${k}" aria-label="${DIAS_SEMANA[d]} ${hora}" aria-pressed="${editando[k] ? 'true' : 'false'}">${editando[k] ? '✓' : ''}</button>`;
@@ -3660,7 +3710,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
   // que solo figura para atender, ni a los usuarios de prueba. Los turnos que ya
   // tenía reservados quedan, y administración lo puede seguir anotando.
   function cuotaImpideReservar(data, dni) {
-    return !esPrueba(dni) && estadoCuenta(data, dni).estado === 'Vencido';
+    return !esPrueba(dni) && !esSinCargo(dni) && estadoCuenta(data, dni).estado === 'Vencido';
   }
 
   const DIAS_AVISO_VENCIMIENTO = 7;
@@ -3940,7 +3990,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
   function cobranzaDelMes(data) {
     const hoy = todayMidnight();
     const finDeMesIso = isoDate(primerDiaMesSiguiente(hoy));
-    const activos = clientesReales(data).filter(c => c.estado === 'Activo');
+    const activos = clientesQuePagan(data).filter(c => c.estado === 'Activo');
     const faltan = [];
     activos.forEach(c => {
       const ultimo = ultimoPagoDe(data, c.dni);
@@ -3988,7 +4038,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
 
     // Los usuarios de prueba no aparecen acá ni suman en lo cobrado
     // Las listas de atención son solo de clientes activos; pausados y bajas van aparte
-    const todos = clientesReales(data);
+    const todos = clientesQuePagan(data); // sin usuarios de prueba ni clientes sin cargo
     const clientes = todos.filter(c => c.estado === 'Activo');
     const inactivos = todos.filter(c => c.estado !== 'Activo').sort((a, b) => a.nombre.localeCompare(b.nombre, 'es'));
     const urgentes = clientes.filter(c => cuotaDisplay(data, c.dni).prioridad === 0);
@@ -4277,7 +4327,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
         const existe = data.clientes.some(c => c.dni === abierta.dni);
         const prospecto = esProspecto(abierta.dni) ? datosProspecto(abierta.dni) : null;
         const clienteAb = data.clientes.find(c => c.dni === abierta.dni) || null;
-        const cuentaAb = clienteAb && !esPrueba(clienteAb.dni) && clienteAb.estado === 'Activo' ? cuotaDisplay(data, clienteAb.dni) : null;
+        const cuentaAb = clienteAb && !esPrueba(clienteAb.dni) && !esSinCargo(clienteAb.dni) && clienteAb.estado === 'Activo' ? cuotaDisplay(data, clienteAb.dni) : null;
         const telLimpio = prospecto ? prospecto.telefono.replace(/[^\d+]/g, '') : '';
         accionesHtml = `
           <div class="th-acciones">
@@ -4370,7 +4420,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
           `<button class="libre-chip ${turnoYaEmpezo(fecha, h) ? 'pasado' : ''}" data-anotar-hora="${h}" aria-label="Anotar a las ${h}">${h}</button>`).join('')}</div>`;
         libres = [];
       };
-      horariosConExtras(delDia).forEach(h => {
+      horariosConExtras(delDia, fecha).forEach(h => {
         const conGente = delDia.some(r => String(r.hora).slice(0, 5) === h);
         if (!horariosDe(fecha).includes(h)) { if (conGente) { volcar(); html += fila(h); } return; } // fuera del horario de ese día
         if (!conGente && state.anotarEn !== h) {
@@ -4409,13 +4459,13 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const ed = state.diaEditando && state.diaEditando.fecha === fecha ? state.diaEditando : null;
     let html;
     if (ed) {
-      const opcionesHora = (sel) => horariosDe(fecha).map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
+      const opcionesHora = (sel) => [...new Set([TURNO_TEMPRANO].concat(horariosDe(fecha)))].sort().map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
       html = `
         <div class="dia-editor">
           <div class="cuota-nombre" style="margin-bottom:10px;">Horario del ${fechaLarga(fecha).toLowerCase()}</div>
           <div class="seg" style="margin-bottom:10px;">
             ${esFinDeSemana(fecha) ? '' : `<button class="seg-btn ${ed.tipo === 'normal' ? 'active' : ''}" data-dia-tipo="normal">Normal</button>`}
-            <button class="seg-btn ${ed.tipo === 'especial' ? 'active' : ''}" data-dia-tipo="especial">Medio día</button>
+            <button class="seg-btn ${ed.tipo === 'especial' ? 'active' : ''}" data-dia-tipo="especial">Especial</button>
             <button class="seg-btn ${ed.tipo === 'cerrado' ? 'active' : ''}" data-dia-tipo="cerrado">Cerrado</button>
           </div>
           ${ed.tipo === 'especial' ? `
@@ -4437,7 +4487,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       html = `
         <div class="dia-horario ${esp ? (esp.cerrado ? 'cerrado' : 'especial') : ''}">
           <span>${esc(textoHorarioEspecial(esp))}</span>
-          <button class="cancel-link" data-dia-editar="${fecha}">${esFinDeSemana(fecha) ? 'Cambiar' : esp ? 'Cambiar' : 'Cerrar o medio día'}</button>
+          <button class="cancel-link" data-dia-editar="${fecha}">${esFinDeSemana(fecha) ? 'Cambiar' : esp ? 'Cambiar' : 'Cambiar horario'}</button>
         </div>`;
     }
     // Turnos que quedaron fuera del horario: avisar y cancelar
@@ -4639,7 +4689,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       const esp = horarioEspecial(el.dataset.diaEditar);
       state.diaEditando = { fecha: el.dataset.diaEditar,
         tipo: !esp ? 'especial' : esp.cerrado ? 'cerrado' : 'especial',
-        desde: esp && esp.desde ? esp.desde : horariosDe(el.dataset.diaEditar)[0], hasta: esp && esp.hasta ? esp.hasta : '12:15' };
+        desde: esp && esp.desde ? esp.desde : horariosDe(el.dataset.diaEditar)[0], hasta: esp && esp.hasta ? esp.hasta : horariosDe(el.dataset.diaEditar).slice(-1)[0] };
       renderApp();
     });
     on('[data-dia-tipo]', el => { state.diaEditando.tipo = el.dataset.diaTipo; renderApp(); });
@@ -4765,6 +4815,9 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     }
     // Con la membresía pausada o de baja no hay cuota que reclamarle: sin alerta
     if (bloqueado) cuotaBanner = '';
+    // Cliente sin cargo: no ve nada de precios ni cuotas
+    const sinCargo = esSinCargo(cliente.dni);
+    if (sinCargo) { cuotaBanner = ''; cuotaHtml = ''; }
 
     return `
       <div class="view">
@@ -4777,12 +4830,11 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
             <p class="plan-name">${esc(cliente.plan)}</p>
             ${pillForEstado(cliente.estado)}
           </div>
-          <p class="price">${money(cliente.precio)}<small>/ mes</small></p>
+          ${sinCargo ? '' : `<p class="price">${money(cliente.precio)}<small>/ mes</small></p>`}
           <div class="divider"></div>
           <div class="kv-row"><span class="k">Días presenciales</span><span class="v">${cliente.dias ? cliente.dias + ' por semana' : 'Integral — sin días fijos'}</span></div>
           ${estimulosHtml}
-          <div class="divider"></div>
-          ${cuotaHtml}
+          ${cuotaHtml ? `<div class="divider"></div>${cuotaHtml}` : ''}
         </div>
 
         <a class="btn-whatsapp" href="https://wa.me/${WHATSAPP_NUMERO}?text=${encodeURIComponent('Hola! Soy ' + cliente.nombre + ', socio de ORIGO.')}" target="_blank" rel="noopener">
@@ -5157,7 +5209,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
 
     // Los horarios que ya empezaron no se muestran (solo afecta al día de hoy)
     const especial = horarioEspecial(selectedDate);
-    const visibles = horariosTodos().filter(h => !turnoYaEmpezo(selectedDate, h) && horarioAbierto(selectedDate, h));
+    const visibles = horariosDe(selectedDate).filter(h => !turnoYaEmpezo(selectedDate, h) && horarioAbierto(selectedDate, h));
     // Todos los horarios se pueden tocar, aunque estén completos: así se ve quién va
     const infoSlot = (hora) => {
       const ocupados = ocupadosEnTurno(data, selectedDate, hora, cliente.dni);
@@ -6226,6 +6278,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     const limiteRaw = document.getElementById('fLimiteSemanal').value.trim();
     const limiteSemanalOverride = limiteRaw === '' ? null : parseInt(limiteRaw, 10);
     const marcarPrueba = document.getElementById('fPrueba').checked;
+    const marcarSinCargo = document.getElementById('fSinCargo').checked;
     const notaPrueba = (okMarca) => !okMarca
       ? ' Ojo: no se pudo guardar la marca de usuario de prueba, probá de nuevo.'
       : (marcarPrueba ? ' Quedó como usuario de prueba.' : '');
@@ -6297,11 +6350,14 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
         if (error) { errorFormCliente('No se pudo guardar (' + error.message + ')'); return; }
       }
       const dniEditado = dni;
+      const eraSinCargo = esSinCargo(dniAnterior);
       await guardarMarcaPrueba(dniEditado, marcarPrueba);
+      const okSinCargo = await guardarMarcaSinCargo(dniEditado, marcarSinCargo);
       await guardarCuotaEspecial(dniEditado, cuotaEspecial);
       if (cambiaDni) {
         // Lo que estaba anotado con el DNI anterior se quita, para que no lo herede nadie
         await guardarMarcaPrueba(dniAnterior, false);
+        await guardarMarcaSinCargo(dniAnterior, false);
         await guardarCuotaEspecial(dniAnterior, null);
         // Sus días fijos también pasan al DNI nuevo
         const fijosViejos = fijosDe(dniAnterior);
@@ -6313,7 +6369,9 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       state.adminFormError = '';
       state.adminFormNotice = `${esc(nombre)} se actualizó correctamente.${notaDni}${nota}${
         !okMarca ? notaPrueba(false) : (marcarPrueba !== eraPrueba ? (marcarPrueba ? ' Quedó como usuario de prueba.' : ' Dejó de ser usuario de prueba.') : '')}${
-        notaCuota(cuotaEspecialDe(dniEditado) === cuotaEspecial, cuotaAntes)}`;
+        notaCuota(cuotaEspecialDe(dniEditado) === cuotaEspecial, cuotaAntes)}${
+        !okSinCargo ? ' Ojo: no se pudo guardar la marca "sin cargo", probá de nuevo.'
+          : marcarSinCargo !== eraSinCargo ? (marcarSinCargo ? ' Quedó sin cargo: no paga cuota.' : ' Dejó de ser sin cargo: vuelve a pagar cuota.') : ''}`;
       renderApp();
       window.scrollTo(0, 0); // el aviso de "Listo" está arriba del formulario
       return;
@@ -6389,12 +6447,13 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
     }
 
     if (marcarPrueba) await guardarMarcaPrueba(dni, true);
+    if (marcarSinCargo) await guardarMarcaSinCargo(dni, true);
     if (cuotaEspecial) await guardarCuotaEspecial(dni, cuotaEspecial);
     await refreshData();
     state.adminFormError = '';
     state.nuevoClienteAbierto = false;
     state.adminFormNotice = `${esc(nombre)} se agregó correctamente.${notaTurnos}${notaPago}${marcarPrueba ? notaPrueba(esPrueba(dni)) : ''}${
-      cuotaEspecial ? notaCuota(cuotaEspecialDe(dni) === cuotaEspecial, null) : ''}`;
+      cuotaEspecial ? notaCuota(cuotaEspecialDe(dni) === cuotaEspecial, null) : ''}${marcarSinCargo ? ' Quedó sin cargo: no paga cuota.' : ''}`;
     renderApp();
   }
 
@@ -6442,6 +6501,7 @@ ${rigeHorarioNuevo(isoDate(ahora())) ? '' : `        <div class="cuota-card">
       await sb.from('config').update({ valor: 0 }).eq('clave', CLAVE_CUOTA + dni);
       await sb.from('config').delete().eq('clave', CLAVE_CUOTA + dni);
     }
+    if (esSinCargo(dni)) await guardarMarcaSinCargo(dni, false);
     if (state.data.config.some(c => c.clave === CLAVE_PRUEBA + dni)) {
       await sb.from('config').update({ valor: 0 }).eq('clave', CLAVE_PRUEBA + dni);
       await sb.from('config').delete().eq('clave', CLAVE_PRUEBA + dni);
