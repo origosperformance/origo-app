@@ -1125,7 +1125,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '09/12/2026 · 59';
+  const VERSION_APP = '09/12/2026 · 60';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
@@ -3739,12 +3739,41 @@ ${`        <div class="cuota-card">
   //    desde donde terminó su pago (el que tenía hasta el día 1 paga el mes entero)
   //  - si nunca pagó o su último pago terminó en un mes anterior, cuenta desde
   //    hoy, como un cliente que arranca
+  //  - excepción: el que nunca pagó y arrancó este mes paga desde el día que
+  //    arrancó (no desde el día que viene a pagar), así el proporcional no
+  //    cambia si paga unos días después
   function baseProximoPago(data, dni) {
     const cuenta = estadoCuenta(data, dni);
     const hoy = todayMidnight();
     const inicioMes = isoDate(new Date(hoy.getFullYear(), hoy.getMonth(), 1));
     if (cuenta.ultimo && cuenta.vencimiento >= inicioMes) return new Date(cuenta.vencimiento + 'T00:00:00');
+    if (!cuenta.ultimo) {
+      const arr = fechaArranque(data, dni);
+      if (arr && arr >= inicioMes && arr < isoDate(hoy)) return new Date(arr + 'T00:00:00');
+    }
     return hoy;
+  }
+
+  // ---- Día en que arrancó un cliente ----
+  // Se guarda al darlo de alta en "config" como 'alta_<dni>' con valor AAAAMMDD.
+  // Si además ya vino a un turno antes de ese día (por ejemplo, anotado como
+  // cliente nuevo), cuenta el primer turno.
+  const CLAVE_ALTA = 'alta_';
+  function fechaArranque(data, dni) {
+    const fila = (data.config || []).find(c => c.clave === CLAVE_ALTA + dni);
+    const v = fila ? String(Math.round(Number(fila.valor))) : '';
+    const alta = /^\d{8}$/.test(v) ? v.slice(0, 4) + '-' + v.slice(4, 6) + '-' + v.slice(6, 8) : null;
+    const hoyIso = isoDate(todayMidnight());
+    const primera = data.reservas.filter(r => r.dni === dni && r.estado !== 'cancelado' && r.fecha <= hoyIso)
+      .map(r => r.fecha).sort()[0] || null;
+    return [alta, primera].filter(Boolean).sort()[0] || null;
+  }
+  async function guardarFechaAlta(dni, fechaIso) {
+    const clave = CLAVE_ALTA + dni;
+    const valor = parseInt(fechaIso.replace(/-/g, ''), 10);
+    const existe = state.data.config.some(c => c.clave === clave);
+    const res = existe ? await sb.from('config').update({ valor }).eq('clave', clave) : await sb.from('config').insert({ clave, valor });
+    if (res.error) console.error('No se pudo guardar el día de alta:', res.error);
   }
 
   // 'duracionId' puede venir con el prefijo "desde hoy" del desplegable
@@ -3966,7 +3995,10 @@ ${`        <div class="cuota-card">
     // Si el período no arranca un día 1, queda elegido el pago que lo ordena
     const base = baseProximoPago(data, c.dni);
     const previo = periodoNuevoPago(data, c.dni, sugerenciaFinDeMes(base) || '1m');
+    const hoyIso = isoDate(todayMidnight());
+    const desdeArranque = !ultimoPagoDe(data, c.dni) && isoDate(base) < hoyIso;
     return `
+          ${desdeArranque ? `<div class="aviso-alta" style="margin-bottom:10px;">Arrancó el <b>${fechaLarga(isoDate(base)).toLowerCase()}</b>: el pago cuenta desde ese día, así le cobrás lo mismo que le correspondía cuando empezó.</div>` : ''}
           <div class="pago-registrar">
             <select class="duracion-select" data-duracion-dni="${c.dni}">
               ${opcionesDuracionHtml(base, c.precio || 0)}
@@ -6392,6 +6424,8 @@ ${`        <div class="cuota-card">
     };
     const { error: errCliente } = await sb.from('clientes').insert(clienteJsToDb(nuevoCliente));
     if (errCliente) { errorFormCliente('No se pudo crear (' + errCliente.message + ')'); return; }
+    // Se guarda el día que arrancó, para cobrarle el proporcional desde ese día aunque pague después
+    await guardarFechaAlta(dni, isoDate(todayMidnight()));
 
     // Si estaba anotado como cliente nuevo, sus turnos pasan a su DNI
     let notaTurnos = '';
@@ -6502,6 +6536,10 @@ ${`        <div class="cuota-card">
       await sb.from('config').delete().eq('clave', CLAVE_CUOTA + dni);
     }
     if (esSinCargo(dni)) await guardarMarcaSinCargo(dni, false);
+    if (state.data.config.some(c => c.clave === CLAVE_ALTA + dni)) {
+      await sb.from('config').update({ valor: 0 }).eq('clave', CLAVE_ALTA + dni);
+      await sb.from('config').delete().eq('clave', CLAVE_ALTA + dni);
+    }
     if (state.data.config.some(c => c.clave === CLAVE_PRUEBA + dni)) {
       await sb.from('config').update({ valor: 0 }).eq('clave', CLAVE_PRUEBA + dni);
       await sb.from('config').delete().eq('clave', CLAVE_PRUEBA + dni);
