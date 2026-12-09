@@ -1125,7 +1125,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '09/12/2026 · 60';
+  const VERSION_APP = '09/12/2026 · 61';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
@@ -1410,21 +1410,52 @@
   const HORARIOS_POR_DIA_VIEJO = armarHorarios(TRAMOS);
   const HORARIOS_POR_DIA = armarHorarios(TRAMOS_NUEVOS);
   function rigeHorarioNuevo(fechaIso) { return String(fechaIso) >= CAMBIO_HORARIO; }
-  // Turno opcional de las 7:00: se activa desde Planes → "Horario de apertura"
-  // (fila 'abrir_temprano' en la tabla config, valor 1 = activado).
+  // ---- Horario de apertura y cierre (se cambia desde Planes) ----
+  // Mañana: un turno cada 45 minutos desde el primer turno hasta las 12:15.
+  // Tarde: cada 45 minutos desde las 14:00 hasta el último turno; los
+  // miércoles se suma un turno más. Se guarda en "config": 'primer_turno' y
+  // 'ultimo_turno' con valor HHMM (745 = 7:45). Sin fila: 7:45 y 17:45.
   const TURNO_TEMPRANO = '07:00';
-  const CLAVE_TEMPRANO = 'abrir_temprano';
+  const CLAVE_TEMPRANO = 'abrir_temprano'; // marca vieja ("abrir a las 7:00")
+  const CLAVE_PRIMER_TURNO = 'primer_turno', CLAVE_ULTIMO_TURNO = 'ultimo_turno';
+  const PRIMER_TURNO_DEFAULT = '07:45', ULTIMO_TURNO_DEFAULT = '17:45';
+  const FIN_MANANA = '12:15', INICIO_TARDE = '14:00', PASO_TURNOS = 45;
+  const DIA_TURNO_EXTRA = 3; // miércoles: un turno más a la tarde
+  function horaDeConfig(clave) {
+    const cfg = typeof state !== 'undefined' && state && state.data && state.data.config;
+    const fila = cfg ? cfg.find(c => c.clave === clave) : null;
+    const v = fila ? Math.round(Number(fila.valor)) : 0;
+    if (!(v > 0)) return null;
+    const t = String(v).padStart(4, '0');
+    return t.slice(0, 2) + ':' + t.slice(2);
+  }
   function abreTemprano() {
-    const cfg = state && state.data && state.data.config;
+    const cfg = typeof state !== 'undefined' && state && state.data && state.data.config;
     return !!(cfg && cfg.some(c => c.clave === CLAVE_TEMPRANO && Number(c.valor) === 1));
   }
-  // Horarios de un día de la semana con el horario nuevo. El turno de las 7:00
-  // se suma para todos los días desde Planes ("Horario de apertura").
-  function horariosDiaSemana(w) {
-    const lista = HORARIOS_POR_DIA[w] || [];
-    return abreTemprano() ? [TURNO_TEMPRANO].concat(lista) : lista;
+  function primerTurnoGeneral() { return horaDeConfig(CLAVE_PRIMER_TURNO) || (abreTemprano() ? TURNO_TEMPRANO : PRIMER_TURNO_DEFAULT); }
+  function ultimoTurnoGeneral() { return horaDeConfig(CLAVE_ULTIMO_TURNO) || ULTIMO_TURNO_DEFAULT; }
+  // Opciones para elegir (cada 15 minutos para la apertura; en la grilla de la tarde para el cierre)
+  const OPCIONES_APERTURA = [];
+  for (let m = minutosDe('06:00'); m <= minutosDe('10:00'); m += 15) OPCIONES_APERTURA.push(horaDeMinutos(m));
+  const OPCIONES_CIERRE = [];
+  for (let m = minutosDe(INICIO_TARDE); m <= minutosDe('21:00'); m += PASO_TURNOS) OPCIONES_CIERRE.push(horaDeMinutos(m));
+  function armarDia(w, primer, ultimo) {
+    const lista = [];
+    for (let m = minutosDe(primer); m <= minutosDe(FIN_MANANA); m += PASO_TURNOS) lista.push(horaDeMinutos(m));
+    let m = minutosDe(INICIO_TARDE);
+    for (; m <= minutosDe(ultimo); m += PASO_TURNOS) lista.push(horaDeMinutos(m));
+    if (w === DIA_TURNO_EXTRA) lista.push(horaDeMinutos(m));
+    return lista;
   }
-  // Horarios del horario anterior (el turno de las 7:00 era opcional)
+  function textoHorarioGeneral(primer, ultimo) {
+    const lun = armarDia(1, primer, ultimo), mie = armarDia(DIA_TURNO_EXTRA, primer, ultimo);
+    const man = lun.filter(h => h < '13:00'), tar = lun.filter(h => h >= '13:00');
+    return `Mañana: ${man.join(' · ')}<br>Tarde: ${tar.join(' · ')}<br>Los miércoles se suma el de las ${mie[mie.length - 1]}.`;
+  }
+  // Horarios de un día de la semana según el horario general
+  function horariosDiaSemana(w) { return armarDia(w, primerTurnoGeneral(), ultimoTurnoGeneral()); }
+  // Horarios del horario anterior al 2/12/2026
   function horariosViejosDiaSemana(w) {
     const lista = HORARIOS_POR_DIA_VIEJO[w] || [];
     return abreTemprano() ? [TURNO_TEMPRANO].concat(lista) : lista;
@@ -1438,11 +1469,14 @@
   function horariosDe(fechaIso) {
     const w = new Date(fechaIso + 'T00:00:00').getDay();
     if (!rigeHorarioNuevo(fechaIso)) return horariosViejosDiaSemana(w);
-    const lista = horariosDiaSemana(w);
-    // Un día puntual puede abrir a las 7:00 aunque en general se abra a las 7:45
+    // Un día con horario especial puede abrir antes o cerrar después que el general
     const e = horarioEspecial(fechaIso);
-    if (e && !e.cerrado && e.desde === TURNO_TEMPRANO && !lista.includes(TURNO_TEMPRANO)) return [TURNO_TEMPRANO].concat(lista);
-    return lista;
+    if (e && !e.cerrado && e.desde) {
+      const primer = e.desde < FIN_MANANA && e.desde !== primerTurnoGeneral() ? e.desde : primerTurnoGeneral();
+      const ultimo = e.hasta > ultimoTurnoGeneral() ? e.hasta : ultimoTurnoGeneral();
+      return armarDia(w, primer, ultimo);
+    }
+    return horariosDiaSemana(w);
   }
   // Los horarios de la grilla más los de turnos que ya estaban reservados fuera
   // de ella (por ejemplo, a las 19 de antes de achicar el horario), para que
@@ -2758,17 +2792,18 @@
 
     return `
         <p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>
-${`        <div class="cuota-card">
+        <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Horario de apertura</div>
-            <span class="pill ${abreTemprano() ? 'pill-green' : 'pill-amber'}">${abreTemprano() ? 'Desde las 7:00' : 'Desde las 7:45'}</span>
           </div>
-          <div class="pago-detalle" style="line-height:1.5; margin-bottom:10px;">${abreTemprano()
-            ? 'Todos los días arrancan a las 7:00.'
-            : 'Todos los días arrancan a las 7:45. Podés sumar el turno de las 7:00 para todos los días.'}
-            Para cambiarlo solo un día, entrá a ese día en Turnos → "Cambiar horario".</div>
-          <button class="slot-btn" id="tempranoBtn" style="width:100%;">${abreTemprano() ? 'Sacar el turno de las 7:00' : 'Abrir a las 7:00'}</button>
-        </div>`}
+          <div class="dia-franja" style="margin:4px 0 8px;">
+            <label>Primer turno<select id="aperturaSel">${OPCIONES_APERTURA.map(h => `<option value="${h}" ${h === primerTurnoGeneral() ? 'selected' : ''}>${h}</option>`).join('')}</select></label>
+            <label>Último turno<select id="cierreSel">${OPCIONES_CIERRE.map(h => `<option value="${h}" ${h === ultimoTurnoGeneral() ? 'selected' : ''}>${h}</option>`).join('')}</select></label>
+          </div>
+          <div class="pago-detalle" id="horarioPreview" style="line-height:1.5; margin-bottom:10px;">${textoHorarioGeneral(primerTurnoGeneral(), ultimoTurnoGeneral())}</div>
+          <button class="slot-btn" id="guardarHorarioBtn" style="width:100%;">Guardar horario</button>
+          <div class="pago-detalle" style="margin-top:8px; line-height:1.5;">Vale para todos los días y lo podés cambiar cuando quieras. Para un solo día, entrá a ese día en Turnos → "Cambiar horario".</div>
+        </div>
         <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Cupo por turno</div>
@@ -4491,7 +4526,7 @@ ${`        <div class="cuota-card">
     const ed = state.diaEditando && state.diaEditando.fecha === fecha ? state.diaEditando : null;
     let html;
     if (ed) {
-      const opcionesHora = (sel) => [...new Set([TURNO_TEMPRANO].concat(horariosDe(fecha)))].sort().map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
+      const opcionesHora = (sel) => [...new Set(OPCIONES_APERTURA.concat(horariosDe(fecha), OPCIONES_CIERRE))].sort().map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
       html = `
         <div class="dia-editor">
           <div class="cuota-nombre" style="margin-bottom:10px;">Horario del ${fechaLarga(fecha).toLowerCase()}</div>
@@ -5710,19 +5745,25 @@ ${`        <div class="cuota-card">
           showToast(ok ? 'Cupo general: ' + n + ' por turno' : 'No se pudo guardar el cupo. Probá de nuevo.');
           renderApp();
         };
-        const tempranoBtn = document.getElementById('tempranoBtn');
-        if (tempranoBtn) tempranoBtn.onclick = () => confirmarEnDosToques(tempranoBtn, 'Tocá de nuevo para confirmar', async () => {
-          tempranoBtn.disabled = true;
-          const activar = !abreTemprano();
-          const existe = state.data.config.some(c => c.clave === CLAVE_TEMPRANO);
-          const res = existe
-            ? await sb.from('config').update({ valor: activar ? 1 : 0 }).eq('clave', CLAVE_TEMPRANO)
-            : await sb.from('config').insert({ clave: CLAVE_TEMPRANO, valor: activar ? 1 : 0 });
+        const apSel = document.getElementById('aperturaSel'), ciSel = document.getElementById('cierreSel');
+        const prev = () => { const pv = document.getElementById('horarioPreview'); if (pv) pv.innerHTML = textoHorarioGeneral(apSel.value, ciSel.value); };
+        if (apSel) apSel.onchange = prev;
+        if (ciSel) ciSel.onchange = prev;
+        const horBtn = document.getElementById('guardarHorarioBtn');
+        if (horBtn) horBtn.onclick = async () => {
+          horBtn.disabled = true;
+          const guardar = async (clave, hora) => {
+            const valor = parseInt(hora.replace(':', ''), 10);
+            const existe = state.data.config.some(c => c.clave === clave);
+            return existe ? sb.from('config').update({ valor }).eq('clave', clave) : sb.from('config').insert({ clave, valor });
+          };
+          const r1 = await guardar(CLAVE_PRIMER_TURNO, apSel.value);
+          const r2 = await guardar(CLAVE_ULTIMO_TURNO, ciSel.value);
           await refreshData();
-          showToast(res.error ? 'No se pudo cambiar el horario. Probá de nuevo.'
-            : activar ? 'Listo: ya se puede reservar a las 7:00.' : 'Listo: el primer turno vuelve a ser a las 7:45.');
+          showToast(r1.error || r2.error ? 'No se pudo guardar el horario. Probá de nuevo.'
+            : 'Horario guardado: primer turno ' + apSel.value + ', último ' + ciSel.value + '.');
           renderApp();
-        });
+        };
         root.querySelectorAll('[data-guardar-plan]').forEach(btn => {
           btn.onclick = () => {
             const id = btn.dataset.guardarPlan;
