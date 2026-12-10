@@ -1125,7 +1125,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '09/12/2026 · 61';
+  const VERSION_APP = '10/12/2026 · 63';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
@@ -1949,6 +1949,37 @@
         creadoEn: null, canceladoEn: null, porAdmin: true };
     }).filter(r => /^\d{4}-\d{2}-\d{2}$/.test(r.fecha) && esProspecto(r.dni));
   }
+  // ---------------- Profes ----------------
+  // Cada profe es una fila en "config": clave 'profe_<dni>' y, como valor, un
+  // número sacado de su clave numérica (PBKDF2). La clave misma no se guarda.
+  // Un profe entra a administración con todo, menos la recaudación.
+  const CLAVE_PROFE = 'profe_';
+  async function codigoClaveProfe(dni, clave) {
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(String(clave)), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt: new TextEncoder().encode('origo-profe-' + dni), iterations: 100000, hash: 'SHA-256' }, key, 256);
+    const b = new Uint8Array(bits);
+    const n = ((b[0] & 0x7f) << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
+    return n > 1 ? n : n + 2; // 0 y 1 quedan libres (0 = borrado)
+  }
+  function listaProfes() {
+    const cfg = state.data && state.data.config;
+    return (cfg || []).filter(c => String(c.clave).startsWith(CLAVE_PROFE) && Number(c.valor) > 1)
+      .map(c => String(c.clave).slice(CLAVE_PROFE.length)).sort();
+  }
+  function esModoProfe() { return state.mode === 'admin' && !!state.profeDni; }
+  function nombreProfe(dni) {
+    const c = state.data && state.data.clientes.find(x => soloDigitos(x.dni) === soloDigitos(dni));
+    return c ? c.nombre : 'DNI ' + dni;
+  }
+  async function guardarProfe(dni, clave) {
+    const k = CLAVE_PROFE + dni;
+    const valor = await codigoClaveProfe(dni, clave);
+    const existe = state.data.config.some(c => c.clave === k);
+    const res = existe ? await sb.from('config').update({ valor }).eq('clave', k) : await sb.from('config').insert({ clave: k, valor });
+    if (res.error) console.error('No se pudo guardar el profe:', res.error);
+    return !res.error;
+  }
+
   async function borrarFilaConfig(clave) {
     const res = await sb.from('config').update({ valor: 0 }).eq('clave', clave);
     if (!res.error) await sb.from('config').delete().eq('clave', clave);
@@ -2092,9 +2123,12 @@
     cliente: null,
     view: 'perfil',
     selectedDate: null,
-    mode: 'login', // login | adminPin | admin
+    mode: 'login', // login | adminPin | profePin | admin
     loginError: '',
     pinError: '',
+    profeDni: null,          // DNI del profe que entró a administración (null = administrador)
+    profeError: '',
+    profeDniEscrito: '',     // DNI escrito en "Acceso profe" (para no perderlo si la clave está mal)
     adminFormError: '',
     adminFormNotice: '',
     adminTab: 'resumen', // resumen | clientes | cuotas | asistencias
@@ -2624,7 +2658,30 @@
           <div class="error-text">${errorMsg || ''}</div>
           <button class="btn btn-primary" id="loginBtn">Entrar</button>
         </div>
-        <button class="link-btn" id="adminLinkBtn">Acceso administrador</button>
+        <div style="display:flex; justify-content:center; gap:20px; flex-wrap:wrap;">
+          <button class="link-btn" id="adminLinkBtn">Acceso administrador</button>
+          <button class="link-btn" id="profeLinkBtn">Acceso profe</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function renderProfePin(errorMsg) {
+    return `
+      <div class="login-screen">
+        <div class="brand-block">
+          <img class="brand-logo" src="${LOGO_WORDMARK}" alt="ORIGO">
+          <p class="tagline">Acceso profe</p>
+        </div>
+        <div class="login-form">
+          <label for="profeDniInput">Tu DNI</label>
+          <input type="text" id="profeDniInput" inputmode="numeric" placeholder="Ej: 12345678" autocomplete="off" value="${esc(state.profeDniEscrito || '')}" />
+          <label for="profeClaveInput">Clave de profe</label>
+          <input type="password" id="profeClaveInput" inputmode="numeric" placeholder="••••" autocomplete="off" />
+          <div class="error-text">${errorMsg || ''}</div>
+          <button class="btn btn-primary" id="profeBtn">Entrar</button>
+        </div>
+        <button class="link-btn" id="backToLoginBtn">← Volver</button>
       </div>
     `;
   }
@@ -2659,7 +2716,7 @@
       { id: 'asistencias', label: 'Turnos', ico: 'turnos' },
       { id: 'cuotas', label: 'Cuotas', ico: 'cuotas' },
       { id: 'clientes', label: 'Clientes', ico: 'clientes' },
-      { id: 'planes', label: 'Planes', ico: 'planes' },
+      { id: 'planes', label: esModoProfe() ? 'Horarios' : 'Planes', ico: 'planes' },
       ...(CONTROL_PRO_ACTIVO ? [{ id: 'pro', label: 'Pro', ico: 'midia' }] : []),
     ];
     const novedades = state.data ? novedadesTurnos(state.data).length : 0;
@@ -2680,13 +2737,14 @@
     else if (state.adminTab === 'pro' && CONTROL_PRO_ACTIVO) body = renderAdminPro(data);
     else body = renderAdminClientes(data, formError, formNotice);
 
-    const titulos = { resumen: 'Hoy', asistencias: 'Turnos', cuotas: 'Cuotas', clientes: 'Clientes', planes: 'Planes', pro: 'Pro' };
+    const titulos = { resumen: 'Hoy', asistencias: 'Turnos', cuotas: 'Cuotas', clientes: 'Clientes', planes: esModoProfe() ? 'Horarios' : 'Planes', pro: 'Pro' };
     return `
       <div class="view" style="padding-bottom:40px; flex:1;">
         <div class="admin-head">
           <h2>${titulos[state.adminTab] || 'Administración'}</h2>
           <button class="logout-btn" id="salirAdminBtn">Salir</button>
         </div>
+        ${esModoProfe() ? `<div class="pago-detalle" style="margin:-6px 0 12px;">Entraste como profe · ${esc(nombreProfe(state.profeDni))}</div>` : ''}
         ${body}
         <button class="link-btn" id="backToLoginBtn2" style="margin-top:24px;">← Salir de administración</button>
         <div class="pago-detalle" id="versionApp" style="margin-top:16px;">Versión ${VERSION_APP}</div>
@@ -2789,9 +2847,10 @@
     }).join('');
 
     const matricula = matriculaPrecio();
+    const profe = esModoProfe(); // el profe solo ve el horario: nada de precios
 
     return `
-        <p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>
+        ${profe ? '<p class="sub">Horario de los turnos.</p>' : '<p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>'}
         <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Horario de apertura</div>
@@ -2804,7 +2863,7 @@
           <button class="slot-btn" id="guardarHorarioBtn" style="width:100%;">Guardar horario</button>
           <div class="pago-detalle" style="margin-top:8px; line-height:1.5;">Vale para todos los días y lo podés cambiar cuando quieras. Para un solo día, entrá a ese día en Turnos → "Cambiar horario".</div>
         </div>
-        <div class="cuota-card">
+        ${profe ? '' : `        <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Cupo por turno</div>
             ${selectorCupoHtml('cupoGeneralNum', cupoGeneral())}
@@ -2854,9 +2913,33 @@
           </div>`).join('')}
         </div>` : '';
         })()}
+        ${(() => {
+          const lista = listaProfes();
+          return `
+        <div class="cuota-card" style="margin-top:10px;">
+          <div class="cuota-top">
+            <div class="cuota-nombre">Profes</div>
+            <span class="pill ${lista.length ? 'pill-green' : 'pill-amber'}">${lista.length ? lista.length + (lista.length === 1 ? ' profe' : ' profes') : 'Ninguno'}</span>
+          </div>
+          <div class="pago-detalle" style="line-height:1.5; margin-bottom:6px;">Entran con "Acceso profe" (abajo de la pantalla de ingreso), con su DNI y la clave que les pongas acá. Ven todo menos la recaudación: no ven lo cobrado del mes; en esta pestaña solo ven el horario de apertura (no los precios, el cupo ni esta lista), y no descargan historiales ni copias de seguridad. Pueden cobrar.</div>
+          ${lista.map(dni => `
+          <div class="pago-fila">
+            <div>
+              <div class="p1">${esc(nombreProfe(dni))}</div>
+              ${nombreProfe(dni).startsWith('DNI ') ? '' : `<div class="p2">DNI ${esc(dni)}</div>`}
+            </div>
+            <button class="cancel-link" data-quitar-profe="${esc(dni)}">Quitar</button>
+          </div>`).join('')}
+          <div class="dia-franja" style="margin:10px 0 8px;">
+            <label style="min-width:0;">DNI<input type="text" inputmode="numeric" id="profeNuevoDni" placeholder="Ej: 12345678" autocomplete="off" style="width:100%; box-sizing:border-box;"></label>
+            <label style="min-width:0;">Clave (4 a 8 números)<input type="password" inputmode="numeric" id="profeNuevaClave" placeholder="••••" autocomplete="new-password" style="width:100%; box-sizing:border-box;"></label>
+          </div>
+          <button class="slot-btn" id="guardarProfeBtn" style="width:100%;">Agregar profe o cambiarle la clave</button>
+        </div>`;
+        })()}
         <div class="banner" style="border-color:var(--line); background:var(--surface-2); margin-top:16px;">
           <b style="color:var(--text-muted);">Ojo</b>Cambiar un precio no modifica los pagos ya registrados ni la cuota de quienes tienen una cuota especial.
-        </div>
+        </div>`}
     `;
   }
 
@@ -2959,11 +3042,11 @@
         <button class="resumen-hero" data-jump-tab="clientes" style="width:100%; text-align:left; cursor:pointer; font-family:inherit; color:inherit;">
           <div class="resumen-hero-label">Clientes activos</div>
           <div class="resumen-hero-num">${activos.length}</div>
-          <div class="resumen-hero-sub">${pausados.length} pausados · ${bajas.length} de baja · lo cobrado está en Cuotas</div>
+          <div class="resumen-hero-sub">${pausados.length} pausados · ${bajas.length} de baja${esModoProfe() ? '' : ' · lo cobrado está en Cuotas'}</div>
         </button>
 
-        <h2 style="font-size:16px; margin-top:24px;">Datos</h2>
-        <button class="btn btn-ghost" id="backupBtn" style="width:100%;">Descargar copia de seguridad (.json)</button>
+        ${esModoProfe() ? '' : `<h2 style="font-size:16px; margin-top:24px;">Datos</h2>
+        <button class="btn btn-ghost" id="backupBtn" style="width:100%;">Descargar copia de seguridad (.json)</button>`}
     `;
   }
 
@@ -3883,6 +3966,7 @@
 
   // Descarga todos los pagos en un archivo que abre Excel (CSV separado por punto y coma)
   function descargarPagosExcel() {
+    if (esModoProfe()) return;
     const celda = (v) => {
       let t = String(v == null ? '' : v);
       if (/^[=+\-@]/.test(t)) t = "'" + t; // que Excel no lo tome como fórmula
@@ -4133,7 +4217,8 @@
     const porMetodo = {};
     pagosMes.forEach(p => { const m = p.metodoPago || 'Sin especificar'; porMetodo[m] = (porMetodo[m] || 0) + (p.monto || 0); });
     const metodos = ['Efectivo', 'Transferencia'].concat(Object.keys(porMetodo).filter(m => m !== 'Efectivo' && m !== 'Transferencia'));
-    const ver = state.verMontos;
+    const profe = esModoProfe(); // el profe ve quién debe y cobra, pero no la recaudación
+    const ver = state.verMontos && !profe;
     const monto = (n) => ver ? money(n) : '<span class="monto-oculto">$ •••••</span>';
 
     const nombreMes = MESES[ahora().getMonth()].toLowerCase();
@@ -4166,7 +4251,7 @@
           <div class="asis-bar"><i style="width:${cob.total ? Math.round(cob.pagaron / cob.total * 100) : 0}%"></i></div>
         </div>
 
-        <div class="cuota-card recaudado-card">
+        ${profe ? '' : `<div class="cuota-card recaudado-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Cobrado en ${nombreMes}</div>
             <button class="ojo-btn ${ver ? 'on' : ''}" id="verMontosBtn">${ver ? 'Ocultar montos' : 'Mostrar montos'}</button>
@@ -4174,7 +4259,7 @@
           ${metodos.map(m => `<div class="kv-row"><span class="k">${esc(m)}</span><span class="v">${monto(porMetodo[m] || 0)}</span></div>`).join('')}
           <div class="recaudado-total"><span class="k">Total cobrado</span><span class="v">${monto(cobradoMes)}</span></div>
           <div class="pago-detalle">${pagosMes.length} ${pagosMes.length === 1 ? 'pago registrado' : 'pagos registrados'} este mes. Solo cuenta lo que ya se cobró.</div>
-        </div>
+        </div>`}
 
         ${cob.faltan.length ? `
         <div class="cuota-card pendiente-card">
@@ -4182,11 +4267,11 @@
             <div class="cuota-nombre">Pendiente de cobro</div>
             <span class="pill pill-amber">${cob.faltan.length} ${cob.faltan.length === 1 ? 'cliente' : 'clientes'}</span>
           </div>
-          <div class="kv-row"><span class="k">Falta cobrar (aprox.)</span><span class="v">${monto(cob.faltaCobrar)}</span></div>
-          <div class="pago-detalle">No está sumado en lo cobrado: es lo que todavía deben este mes.</div>
-          ${ver ? faltanHtml : faltanHtml.replace(/<span class="monto">[^<]*<\/span>/g, '<span class="monto monto-oculto">$ •••••</span>')}
+          ${profe ? '' : `<div class="kv-row"><span class="k">Falta cobrar (aprox.)</span><span class="v">${monto(cob.faltaCobrar)}</span></div>
+          <div class="pago-detalle">No está sumado en lo cobrado: es lo que todavía deben este mes.</div>`}
+          ${(ver || profe) ? faltanHtml : faltanHtml.replace(/<span class="monto">[^<]*<\/span>/g, '<span class="monto monto-oculto">$ •••••</span>')}
         </div>` : ''}
-        <button class="btn btn-ghost" id="exportPagosBtn" style="width:100%;">Descargar historial de pagos (Excel)</button>
+        ${profe ? '' : `<button class="btn btn-ghost" id="exportPagosBtn" style="width:100%;">Descargar historial de pagos (Excel)</button>`}
         ${seccion('Necesitan atención', urgentes)}
         ${seccion('Por vencer o para pagar', proximos)}
         ${alDiaHtml}
@@ -5673,6 +5758,15 @@
       return;
     }
 
+    if (state.mode === 'profePin') {
+      root.innerHTML = renderProfePin(state.profeError);
+      document.getElementById('profeBtn').onclick = onProfeSubmit;
+      document.getElementById('profeClaveInput').addEventListener('keydown', e => { if (e.key === 'Enter') onProfeSubmit(); });
+      document.getElementById('profeDniInput').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('profeClaveInput').focus(); });
+      document.getElementById('backToLoginBtn').onclick = () => { state.mode = 'login'; state.profeError = ''; renderApp(); };
+      return;
+    }
+
     if (state.mode === 'admin') {
       root.innerHTML = renderAdmin(state.data, state.adminFormError, state.adminFormNotice);
 
@@ -5699,7 +5793,7 @@
         barra.scrollLeft = Math.max(0, (tabActiva.offsetLeft - barra.offsetLeft) - (barra.clientWidth - tabActiva.offsetWidth) / 2);
       }
 
-      const salirAdmin = () => { state.mode = 'login'; state.verMontos = false; cerrarFicha(); state.fichaOrigen = 'clientes'; state.nuevoClienteAbierto = false; state.anotarEn = null; state.reservaAbierta = null; renderApp(); };
+      const salirAdmin = () => { state.mode = 'login'; state.profeDni = null; state.verMontos = false; cerrarFicha(); state.fichaOrigen = 'clientes'; state.nuevoClienteAbierto = false; state.anotarEn = null; state.reservaAbierta = null; renderApp(); };
       document.getElementById('backToLoginBtn2').onclick = salirAdmin;
       document.getElementById('salirAdminBtn').onclick = salirAdmin;
 
@@ -5771,6 +5865,28 @@
             guardarPrecioPlan(id, input.value);
           };
         });
+        const profeBtn = document.getElementById('guardarProfeBtn');
+        if (profeBtn) profeBtn.onclick = unaALaVez(async () => {
+          const dni = soloDigitos(document.getElementById('profeNuevoDni').value);
+          const clave = document.getElementById('profeNuevaClave').value.trim();
+          if (dni.length < 6) { showToast('Escribí el DNI del profe, solo números.'); return; }
+          if (!/^\d{4,8}$/.test(clave)) { showToast('La clave tiene que tener de 4 a 8 números.'); return; }
+          const yaEstaba = listaProfes().includes(dni);
+          const ok = await guardarProfe(dni, clave);
+          await refreshData();
+          showToast(!ok ? 'No se pudo guardar. Probá de nuevo.'
+            : yaEstaba ? 'Listo: el profe con DNI ' + dni + ' tiene clave nueva.'
+            : 'Listo: el profe con DNI ' + dni + ' ya puede entrar con "Acceso profe".');
+          renderApp();
+        });
+        root.querySelectorAll('[data-quitar-profe]').forEach(btn => {
+          btn.onclick = () => confirmarEnDosToques(btn, '¿Quitar?', async () => {
+            await borrarFilaConfig(CLAVE_PROFE + btn.dataset.quitarProfe);
+            await refreshData();
+            showToast('Se quitó el acceso de profe.');
+            renderApp();
+          });
+        });
         const diasBtn = document.getElementById('guardarDiasParaPagarBtn');
         if (diasBtn) diasBtn.onclick = () => guardarDiasParaPagar(document.getElementById('diasParaPagarInput').value);
         const toggleMatriculaBtn = document.getElementById('toggleMatriculaBtn');
@@ -5815,6 +5931,7 @@
       document.getElementById('passInput').addEventListener('keydown', e => { if (e.key === 'Enter') onLogin(); });
       document.getElementById('dniInput').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('passInput').focus(); });
       document.getElementById('adminLinkBtn').onclick = () => { state.mode = 'adminPin'; renderApp(); };
+      document.getElementById('profeLinkBtn').onclick = () => { state.mode = 'profePin'; state.profeError = ''; renderApp(); };
       return;
     }
 
@@ -6089,9 +6206,41 @@
     state.pinError = '';
     state.adminFormError = '';
     state.adminFormNotice = '';
+    state.profeDni = null;
     state.mode = 'admin';
     state.adminTab = 'resumen';
     avisarNovedades(); // toma nota de lo que ya había, para avisar solo lo que llegue después
+    renderApp();
+  }
+
+  async function onProfeSubmit() {
+    const dni = soloDigitos(document.getElementById('profeDniInput').value);
+    const clave = document.getElementById('profeClaveInput').value.trim();
+    state.profeDniEscrito = document.getElementById('profeDniInput').value;
+    if (!dni || !clave) { state.profeError = 'Completá tu DNI y tu clave.'; renderApp(); return; }
+    await refreshData(); // se lee la lista de profes del momento
+    if (state.errorConexion) {
+      state.profeError = 'No hay conexión con ORIGO. Revisá tu internet y probá de nuevo.';
+      renderApp();
+      return;
+    }
+    const fila = state.data.config.find(c => c.clave === CLAVE_PROFE + dni && Number(c.valor) > 1);
+    if (!fila || Number(fila.valor) !== await codigoClaveProfe(dni, clave)) {
+      state.profeError = 'DNI o clave incorrectos.';
+      renderApp();
+      return;
+    }
+    state.novedadesAvisadas = {};
+    state.novedadesListas = false;
+    state.profeError = '';
+    state.adminFormError = '';
+    state.adminFormNotice = '';
+    state.verMontos = false;
+    state.profeDni = dni;
+    state.profeDniEscrito = '';
+    state.mode = 'admin';
+    state.adminTab = 'resumen';
+    avisarNovedades();
     renderApp();
   }
 
@@ -6533,6 +6682,7 @@
   }
 
   function descargarBackup() {
+    if (esModoProfe()) return;
     const blob = new Blob([JSON.stringify(state.data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
