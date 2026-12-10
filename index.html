@@ -1125,7 +1125,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '10/12/2026 · 63';
+  const VERSION_APP = '10/12/2026 · 64';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
@@ -1453,8 +1453,50 @@
     const man = lun.filter(h => h < '13:00'), tar = lun.filter(h => h >= '13:00');
     return `Mañana: ${man.join(' · ')}<br>Tarde: ${tar.join(' · ')}<br>Los miércoles se suma el de las ${mie[mie.length - 1]}.`;
   }
-  // Horarios de un día de la semana según el horario general
-  function horariosDiaSemana(w) { return armarDia(w, primerTurnoGeneral(), ultimoTurnoGeneral()); }
+  // ---- Dos turnos (desde el lunes 14/12/2026) ----
+  // Mañana: un turno cada 45 minutos desde 'manana_desde' hasta 'manana_hasta'.
+  // Tarde: cada 45 minutos desde 'tarde_desde' hasta 'tarde_hasta'. Todos los
+  // días igual (sin turno extra los miércoles). Se cambian desde Planes y se
+  // guardan en "config" con valor HHMM. Sin fila: 7:45 a 13:00 y 16:00 a 19:00.
+  // Los días anteriores al 14/12 siguen con el horario de arriba (armarDia).
+  const CAMBIO_DOS_TURNOS = '2026-12-14';
+  const CLAVE_MANANA_DESDE = 'manana_desde', CLAVE_MANANA_HASTA = 'manana_hasta';
+  const CLAVE_TARDE_DESDE = 'tarde_desde', CLAVE_TARDE_HASTA = 'tarde_hasta';
+  const DOS_TURNOS_DEFAULT = { mananaDesde: '07:45', mananaHasta: '13:00', tardeDesde: '16:00', tardeHasta: '19:00' };
+  function rigenDosTurnos(fechaIso) { return String(fechaIso) >= CAMBIO_DOS_TURNOS; }
+  function dosTurnosGeneral() {
+    return {
+      mananaDesde: horaDeConfig(CLAVE_MANANA_DESDE) || DOS_TURNOS_DEFAULT.mananaDesde,
+      mananaHasta: horaDeConfig(CLAVE_MANANA_HASTA) || DOS_TURNOS_DEFAULT.mananaHasta,
+      tardeDesde: horaDeConfig(CLAVE_TARDE_DESDE) || DOS_TURNOS_DEFAULT.tardeDesde,
+      tardeHasta: horaDeConfig(CLAVE_TARDE_HASTA) || DOS_TURNOS_DEFAULT.tardeHasta,
+    };
+  }
+  // Turnos cada 45 minutos desde "desde" mientras no pasen de "hasta"
+  function tramoTurnos(desde, hasta) {
+    const lista = [];
+    for (let m = minutosDe(desde); m <= minutosDe(hasta); m += PASO_TURNOS) lista.push(horaDeMinutos(m));
+    return lista;
+  }
+  function armarDosTurnos(h) { return tramoTurnos(h.mananaDesde, h.mananaHasta).concat(tramoTurnos(h.tardeDesde, h.tardeHasta)); }
+  function textoDosTurnos(h) {
+    const man = tramoTurnos(h.mananaDesde, h.mananaHasta), tar = tramoTurnos(h.tardeDesde, h.tardeHasta);
+    return `Mañana: ${man.join(' · ') || 'sin turnos'}<br>Tarde: ${tar.join(' · ') || 'sin turnos'}<br>Todos los días igual.`;
+  }
+  // Opciones para elegir: el comienzo de cada tramo cada 15 minutos; el último
+  // turno, en la grilla de 45 minutos que arranca en ese comienzo.
+  const OPCIONES_DESDE_MANANA = OPCIONES_APERTURA;
+  const OPCIONES_DESDE_TARDE = [];
+  for (let m = minutosDe('12:00'); m <= minutosDe('18:00'); m += 15) OPCIONES_DESDE_TARDE.push(horaDeMinutos(m));
+  function opcionesHastaManana(desde) { return tramoTurnos(desde, '14:30'); }
+  function opcionesHastaTarde(desde) { return tramoTurnos(desde, '22:00'); }
+  // El último turno de la mañana de un día (para abrir un sábado solo a la mañana)
+  function finMananaDe(fechaIso) { return rigenDosTurnos(fechaIso) ? dosTurnosGeneral().mananaHasta : FIN_MANANA; }
+
+  // Horarios de un día de la semana según el horario general (el de dos turnos)
+  function horariosDiaSemana(w) { return armarDosTurnos(dosTurnosGeneral()); }
+  // Horarios del 2/12 al 13/12/2026 (mañana hasta 12:15, tarde desde 14:00)
+  function horariosDicDiaSemana(w) { return armarDia(w, primerTurnoGeneral(), ultimoTurnoGeneral()); }
   // Horarios del horario anterior al 2/12/2026
   function horariosViejosDiaSemana(w) {
     const lista = HORARIOS_POR_DIA_VIEJO[w] || [];
@@ -1463,6 +1505,7 @@
   // Todos los horarios posibles desde hoy en adelante (para grillas y listas)
   function horariosTodos() {
     let listas = [0, 1, 2, 3, 4, 5, 6].map(horariosDiaSemana);
+    if (!rigenDosTurnos(isoDate(ahora()))) listas = listas.concat([0, 1, 2, 3, 4, 5, 6].map(horariosDicDiaSemana));
     if (!rigeHorarioNuevo(isoDate(ahora()))) listas = listas.concat([0, 1, 2, 3, 4, 5, 6].map(horariosViejosDiaSemana));
     return [...new Set(listas.flat())].sort();
   }
@@ -1471,12 +1514,20 @@
     if (!rigeHorarioNuevo(fechaIso)) return horariosViejosDiaSemana(w);
     // Un día con horario especial puede abrir antes o cerrar después que el general
     const e = horarioEspecial(fechaIso);
+    if (rigenDosTurnos(fechaIso)) {
+      const h = dosTurnosGeneral();
+      if (e && !e.cerrado && e.desde) {
+        if (e.desde < h.mananaHasta && e.desde !== h.mananaDesde) h.mananaDesde = e.desde;
+        if (e.hasta > h.tardeHasta) h.tardeHasta = e.hasta;
+      }
+      return armarDosTurnos(h);
+    }
     if (e && !e.cerrado && e.desde) {
       const primer = e.desde < FIN_MANANA && e.desde !== primerTurnoGeneral() ? e.desde : primerTurnoGeneral();
       const ultimo = e.hasta > ultimoTurnoGeneral() ? e.hasta : ultimoTurnoGeneral();
       return armarDia(w, primer, ultimo);
     }
-    return horariosDiaSemana(w);
+    return horariosDicDiaSemana(w);
   }
   // Los horarios de la grilla más los de turnos que ya estaban reservados fuera
   // de ella (por ejemplo, a las 19 de antes de achicar el horario), para que
@@ -2003,7 +2054,8 @@
     return cfg.filter(c => String(c.clave).startsWith(pref) && Number(c.valor) === 1).map(c => {
       const [dia, hhmm] = String(c.clave).slice(pref.length).split('_');
       return { dia: parseInt(dia, 10), hora: String(hhmm).slice(0, 2) + ':' + String(hhmm).slice(2, 4) };
-    }).filter(f => f.dia >= 1 && f.dia <= 5 && horariosDiaSemana(f.dia).includes(f.hora))
+    }).filter(f => f.dia >= 1 && f.dia <= 5 && (horariosDiaSemana(f.dia).includes(f.hora)
+        || (!rigenDosTurnos(isoDate(ahora())) && horariosDicDiaSemana(f.dia).includes(f.hora))))
       .sort((a, b) => a.dia - b.dia || a.hora.localeCompare(b.hora));
   }
   function textoFijos(fijos) {
@@ -2851,9 +2903,34 @@
 
     return `
         ${profe ? '<p class="sub">Horario de los turnos.</p>' : '<p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>'}
+        ${(() => {
+          const h = dosTurnosGeneral();
+          const sel = (id, opciones, valor) => `<select id="${id}">${opciones.map(o => `<option value="${o}" ${o === valor ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
+          return `
         <div class="cuota-card">
           <div class="cuota-top">
-            <div class="cuota-nombre">Horario de apertura</div>
+            <div class="cuota-nombre">${rigenDosTurnos(isoDate(ahora())) ? 'Horario de apertura' : 'Horario desde el lunes 14/12'}</div>
+          </div>
+          <div class="pago-detalle" style="margin:2px 0 4px; font-weight:600; color:var(--text);">Mañana</div>
+          <div class="dia-franja" style="margin:0 0 8px;">
+            <label>Primer turno${sel('dtMananaDesde', OPCIONES_DESDE_MANANA, h.mananaDesde)}</label>
+            <label>Último turno${sel('dtMananaHasta', opcionesHastaManana(h.mananaDesde), h.mananaHasta)}</label>
+          </div>
+          <div class="pago-detalle" style="margin:2px 0 4px; font-weight:600; color:var(--text);">Tarde</div>
+          <div class="dia-franja" style="margin:0 0 8px;">
+            <label>Primer turno${sel('dtTardeDesde', OPCIONES_DESDE_TARDE, h.tardeDesde)}</label>
+            <label>Último turno${sel('dtTardeHasta', opcionesHastaTarde(h.tardeDesde), h.tardeHasta)}</label>
+          </div>
+          <div class="pago-detalle" id="dosTurnosPreview" style="line-height:1.5; margin-bottom:10px;">${textoDosTurnos(h)}</div>
+          <div class="error-text" id="dosTurnosError"></div>
+          <button class="slot-btn" id="guardarDosTurnosBtn" style="width:100%;">Guardar horario</button>
+          <div class="pago-detalle" style="margin-top:8px; line-height:1.5;">Un turno cada 45 minutos. ${rigenDosTurnos(isoDate(ahora())) ? 'Vale para todos los días' : 'Rige desde el lunes 14/12, para todos los días'} y lo podés cambiar cuando quieras. Para un solo día (por ejemplo, abrir a las 7:00), entrá a ese día en Turnos → "Cambiar horario".</div>
+        </div>`;
+        })()}
+        ${rigenDosTurnos(isoDate(ahora())) ? '' : `
+        <div class="cuota-card">
+          <div class="cuota-top">
+            <div class="cuota-nombre">Horario de esta semana (hasta el 13/12)</div>
           </div>
           <div class="dia-franja" style="margin:4px 0 8px;">
             <label>Primer turno<select id="aperturaSel">${OPCIONES_APERTURA.map(h => `<option value="${h}" ${h === primerTurnoGeneral() ? 'selected' : ''}>${h}</option>`).join('')}</select></label>
@@ -2861,8 +2938,8 @@
           </div>
           <div class="pago-detalle" id="horarioPreview" style="line-height:1.5; margin-bottom:10px;">${textoHorarioGeneral(primerTurnoGeneral(), ultimoTurnoGeneral())}</div>
           <button class="slot-btn" id="guardarHorarioBtn" style="width:100%;">Guardar horario</button>
-          <div class="pago-detalle" style="margin-top:8px; line-height:1.5;">Vale para todos los días y lo podés cambiar cuando quieras. Para un solo día, entrá a ese día en Turnos → "Cambiar horario".</div>
-        </div>
+          <div class="pago-detalle" style="margin-top:8px; line-height:1.5;">Vale hasta el domingo 13/12. Para un solo día, entrá a ese día en Turnos → "Cambiar horario".</div>
+        </div>`}
         ${profe ? '' : `        <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Cupo por turno</div>
@@ -3012,12 +3089,17 @@
         </details>`;
 
     const pausasVencidas = pausados.filter(c => diasPausado(c) > MAX_DIAS_PAUSA).length;
+    // Días fijos y turnos ya reservados en horarios que dejaron de existir (por ejemplo, con el cambio del 14/12)
+    const fijosFuera = activos.filter(c => fijosDe(c.dni).some(f => !horariosDiaSemana(f.dia).includes(f.hora))).length;
+    const turnosFuera = reservas.filter(r => r.estado === 'reservado' && r.fecha >= hoy && !turnoYaEmpezo(r.fecha, r.hora) && !horarioAbierto(r.fecha, r.hora)).length;
     const sinMatricula = matriculaActiva() ? activos.filter(c => !(c.matricula && c.matricula.pagada)).length : 0;
 
     // Lista de cosas que requieren una decisión o acción, ordenadas por urgencia
     const itemsAtencion = [
       { count: vencidos + sinPagos, label: (vencidos+sinPagos)===1 ? 'cliente con la cuenta vencida o sin pagos' : 'clientes con la cuenta vencida o sin pagos', tab: 'cuotas', sev: 'urgente' },
       { count: pausasVencidas, label: pausasVencidas===1 ? 'pausa superó el límite de 3 meses' : 'pausas superaron el límite de 3 meses', tab: 'clientes', sev: 'urgente' },
+      { count: turnosFuera, label: turnosFuera===1 ? 'turno reservado en un horario que ya no existe' : 'turnos reservados en horarios que ya no existen', tab: 'asistencias', sev: 'urgente' },
+      { count: fijosFuera, label: fijosFuera===1 ? 'cliente con un día fijo en un horario que ya no existe (ver su ficha)' : 'clientes con días fijos en horarios que ya no existen (ver sus fichas)', tab: 'clientes', sev: 'atencion' },
       { count: vencePronto, label: vencePronto===1 ? 'cliente con la cuota por vencer o para pagar' : 'clientes con la cuota por vencer o para pagar', tab: 'cuotas', sev: 'atencion' },
       { count: sinMatricula, label: sinMatricula===1 ? 'cliente sin matrícula pagada' : 'clientes sin matrícula pagada', tab: 'clientes', sev: 'atencion' },
     ].filter(i => i.count > 0);
@@ -3475,7 +3557,7 @@
             <button class="cancel-link" data-fijos-editar="${c.dni}">${fijos.length ? 'Cambiar' : 'Marcar días fijos'}</button>
           </div>
           ${fijos.length
-            ? fijos.map(f => `<div class="kv-row"><span class="k">${DIAS_SEMANA[f.dia]}</span><span class="v">${f.hora} hs</span></div>`).join('')
+            ? fijos.map(f => `<div class="kv-row"><span class="k">${DIAS_SEMANA[f.dia]}</span><span class="v">${f.hora} hs${horariosDiaSemana(f.dia).includes(f.hora) ? '' : ' <span style="color:var(--amber);">· no existe desde el 14/12</span>'}</span></div>`).join('')
               + `<div class="pago-detalle" style="margin-top:6px; line-height:1.5;">Se le reservan solos cada semana. Si cancela uno o lo cambia de horario, ese no se le vuelve a reservar.${nota ? ' ' + nota : ''}</div>`
             : `<div class="pago-detalle">No tiene días fijos. Marcalos y la app le reserva esos turnos cada semana.</div>`}
         </div>`;
@@ -3483,9 +3565,12 @@
     const marcados = Object.keys(editando).filter(k => editando[k]).length;
     const limite = limiteSemanalDe(c);
     const cabecera = '<div></div>' + [1, 2, 3, 4, 5].map(d => `<div class="sg-head">${DIAS_CORTO[d]}</div>`).join('');
-    const filas = [...new Set([1, 2, 3, 4, 5].map(horariosDiaSemana).flat())].sort().map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
+    // Los fijos marcados en un horario que ya no existe se muestran igual, para poder sacarlos
+    const fueraDeGrilla = (d, hora) => !horariosDiaSemana(d).includes(hora);
+    const horasMarcadas = Object.keys(editando).filter(k => editando[k]).map(k => k.split('|')[1]);
+    const filas = [...new Set([1, 2, 3, 4, 5].map(horariosDiaSemana).flat().concat(horasMarcadas))].sort().map(hora => `<div class="sg-hora">${hora}</div>` + [1, 2, 3, 4, 5].map(d => {
       const k = d + '|' + hora;
-      if (!horariosDiaSemana(d).includes(hora)) return '<div></div>'; // ese día no hay turno a esa hora
+      if (fueraDeGrilla(d, hora) && !editando[k]) return '<div></div>'; // ese día no hay turno a esa hora
       return `<button class="fijo-celda ${editando[k] ? 'on' : ''}" data-fijo-celda="${k}" aria-label="${DIAS_SEMANA[d]} ${hora}" aria-pressed="${editando[k] ? 'true' : 'false'}">${editando[k] ? '✓' : ''}</button>`;
     }).join('')).join('');
     return `
@@ -4611,7 +4696,8 @@
     const ed = state.diaEditando && state.diaEditando.fecha === fecha ? state.diaEditando : null;
     let html;
     if (ed) {
-      const opcionesHora = (sel) => [...new Set(OPCIONES_APERTURA.concat(horariosDe(fecha), OPCIONES_CIERRE))].sort().map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
+      const cierres = rigenDosTurnos(fecha) ? opcionesHastaTarde(dosTurnosGeneral().tardeDesde) : OPCIONES_CIERRE;
+      const opcionesHora = (sel) => [...new Set(OPCIONES_APERTURA.concat(horariosDe(fecha), cierres))].sort().map(h => `<option value="${h}" ${h === sel ? 'selected' : ''}>${h}</option>`).join('');
       html = `
         <div class="dia-editor">
           <div class="cuota-nombre" style="margin-bottom:10px;">Horario del ${fechaLarga(fecha).toLowerCase()}</div>
@@ -4834,7 +4920,7 @@
       cerrar();
       state.permitirFinde = true;
       state.asistenciasFecha = f;
-      state.diaEditando = { fecha: f, tipo: 'especial', desde: horariosDe(f)[0], hasta: '12:15' };
+      state.diaEditando = { fecha: f, tipo: 'especial', desde: horariosDe(f)[0], hasta: finMananaDe(f) };
       renderApp();
     });
     on('[data-dia-editar]', el => {
@@ -5400,7 +5486,12 @@
     };
     const enLista = DISPOSICION_TURNOS === 'lista';
     const grupos = FRANJAS.map(f => {
-      const horas = visibles.filter(h => { const n = parseInt(h, 10); return n >= f.desde && n <= f.hasta; });
+      // Con el horario de dos turnos, la mañana llega hasta su último turno (por ejemplo, las 13:00)
+      const corte = rigenDosTurnos(selectedDate) ? dosTurnosGeneral().mananaHasta : null;
+      const horas = visibles.filter(h => {
+        if (corte) return f.nombre === 'Mañana' ? h <= corte : h > corte;
+        const n = parseInt(h, 10); return n >= f.desde && n <= f.hasta;
+      });
       if (!horas.length) return '';
       return `<div class="slots-grupo">${f.nombre}</div>` + (enLista
         ? `<div class="slots-lista">${horas.map(renglon).join('')}</div>`
@@ -5843,6 +5934,44 @@
         const prev = () => { const pv = document.getElementById('horarioPreview'); if (pv) pv.innerHTML = textoHorarioGeneral(apSel.value, ciSel.value); };
         if (apSel) apSel.onchange = prev;
         if (ciSel) ciSel.onchange = prev;
+        const dt = (id) => document.getElementById(id);
+        const leerDos = () => ({ mananaDesde: dt('dtMananaDesde').value, mananaHasta: dt('dtMananaHasta').value, tardeDesde: dt('dtTardeDesde').value, tardeHasta: dt('dtTardeHasta').value });
+        const errorDos = (h) => !tramoTurnos(h.mananaDesde, h.mananaHasta).length ? 'El último turno de la mañana tiene que ser después del primero.'
+          : !tramoTurnos(h.tardeDesde, h.tardeHasta).length ? 'El último turno de la tarde tiene que ser después del primero.'
+          : minutosDe(h.tardeDesde) < minutosDe(h.mananaHasta) + DURACION_TURNO_MIN ? 'La tarde tiene que empezar al menos una hora después del último turno de la mañana.'
+          : '';
+        const prevDos = () => { const h = leerDos(); dt('dosTurnosPreview').innerHTML = textoDosTurnos(h); dt('dosTurnosError').textContent = errorDos(h); };
+        // Al cambiar el primer turno de un tramo, el último se acomoda a la nueva grilla
+        const regrilla = (idDesde, idHasta, opciones) => {
+          const d = dt(idDesde), hSel = dt(idHasta);
+          if (!d || !hSel) return;
+          d.onchange = () => {
+            const antes = hSel.value, ops = opciones(d.value);
+            const elegido = ops.filter(o => o <= antes).pop() || ops[0];
+            hSel.innerHTML = ops.map(o => `<option value="${o}" ${o === elegido ? 'selected' : ''}>${o}</option>`).join('');
+            prevDos();
+          };
+          hSel.onchange = prevDos;
+        };
+        regrilla('dtMananaDesde', 'dtMananaHasta', opcionesHastaManana);
+        regrilla('dtTardeDesde', 'dtTardeHasta', opcionesHastaTarde);
+        const dosBtn = dt('guardarDosTurnosBtn');
+        if (dosBtn) dosBtn.onclick = unaALaVez(async () => {
+          const h = leerDos();
+          const err = errorDos(h);
+          if (err) { dt('dosTurnosError').textContent = err; return; }
+          const guardar = async (clave, hora) => {
+            const valor = parseInt(hora.replace(':', ''), 10);
+            const existe = state.data.config.some(c => c.clave === clave);
+            return existe ? sb.from('config').update({ valor }).eq('clave', clave) : sb.from('config').insert({ clave, valor });
+          };
+          const res = [await guardar(CLAVE_MANANA_DESDE, h.mananaDesde), await guardar(CLAVE_MANANA_HASTA, h.mananaHasta),
+                       await guardar(CLAVE_TARDE_DESDE, h.tardeDesde), await guardar(CLAVE_TARDE_HASTA, h.tardeHasta)];
+          await refreshData();
+          showToast(res.some(r => r.error) ? 'No se pudo guardar el horario. Probá de nuevo.'
+            : `Horario guardado: mañana ${h.mananaDesde} a ${h.mananaHasta}, tarde ${h.tardeDesde} a ${h.tardeHasta}.`);
+          renderApp();
+        });
         const horBtn = document.getElementById('guardarHorarioBtn');
         if (horBtn) horBtn.onclick = async () => {
           horBtn.disabled = true;
