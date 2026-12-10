@@ -693,6 +693,16 @@
     position: absolute; top: 6px; left: calc(50% + 6px); min-width: 17px; height: 17px; padding: 0 5px;
     border-radius: 9px; background: var(--red); color: #fff; font-size: 10px; font-weight: 700; line-height: 17px; text-align: center;
   }
+  .ajustes-sec { background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); margin-bottom: 12px; }
+  .ajustes-sec > summary { list-style: none; cursor: pointer; padding: 14px 16px; display: flex; flex-direction: column; gap: 2px; position: relative; padding-right: 40px; }
+  .ajustes-sec > summary::-webkit-details-marker { display: none; }
+  .ajustes-sec > summary::after { content: '›'; position: absolute; right: 16px; top: 50%; transform: translateY(-50%) rotate(90deg); font-size: 20px; color: var(--text-muted); transition: transform .15s; }
+  .ajustes-sec[open] > summary::after { transform: translateY(-50%) rotate(-90deg); }
+  .ajustes-sec-titulo { font-size: 15px; font-weight: 600; }
+  .ajustes-sec-bajada { font-size: 12px; color: var(--text-muted); }
+  .ajustes-sec-cuerpo { padding: 0 10px 10px; }
+  .ajustes-sec-cuerpo .cuota-card { margin: 0 0 10px !important; }
+  .ajustes-sec-cuerpo > .banner { margin: 0 !important; }
   .admin-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
   .admin-head h2 { margin: 0; }
   .nav-btn.active { color: var(--text); }
@@ -1138,7 +1148,7 @@
 
   // Versión de la app: se muestra al pie de administración para saber qué
   // archivo está publicado. Cambiarla cada vez que se sube un index.html nuevo.
-  const VERSION_APP = '10/12/2026 · 65';
+  const VERSION_APP = '10/12/2026 · 66';
 
   const CUPO = 3; // personas por turno
   // Días con otro cupo (por ejemplo, feriados con menos horarios)
@@ -1185,6 +1195,7 @@
     inicio:   '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10.5L12 4l8 6.5V19.5a.5.5 0 0 1-.5.5H14.5v-5.5h-5V20H4.5a.5.5 0 0 1-.5-.5z"/></svg>',
     cuotas:   '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="6" width="18" height="12.5" rx="1.2"/><circle cx="12" cy="12.25" r="2.6"/><path d="M6.5 9.3v.01M17.5 15.2v.01"/></svg>',
     clientes: '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8.6" r="3.2"/><path d="M3.2 19.5c.6-3.3 2.9-5.2 5.8-5.2s5.2 1.9 5.8 5.2"/><path d="M15.6 5.7a3 3 0 0 1 0 5.8M17.4 14.6c1.8.6 3 2.2 3.4 4.9"/></svg>',
+    ajustes:  '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></svg>',
     planes:   '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3.8 12.6V4.3a.5.5 0 0 1 .5-.5h8.3l7.6 7.6a.8.8 0 0 1 0 1.1l-7.2 7.2a.8.8 0 0 1-1.1 0z"/><circle cx="8.3" cy="8.3" r="1.4"/></svg>',
     izq:      '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 6l-6 6 6 6"/></svg>',
     der:      '<svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 6l6 6-6 6"/></svg>',
@@ -2234,6 +2245,7 @@
     listaScrollY: 0,       // dónde estaba la lista al abrir la ficha
     nuevoClienteAbierto: false,
     verMontos: false,
+    ajustesAbiertos: { precios: false, equipo: false }, // Ajustes: secciones abiertas (horarios abierta de entrada)
     cobroAbierto: null,
     diaEditando: null,       // Turnos: horario del día que se está cambiando ({ fecha, tipo, desde, hasta })      // Turnos: reserva cuyo cliente se está cobrando ahí mismo        // Cuotas: los montos cobrados se ven recién al tocar "Mostrar montos"
     altaProspecto: null,     // código del cliente nuevo (sin cuenta) que se está dando de alta
@@ -2810,7 +2822,7 @@
       { id: 'asistencias', label: 'Turnos', ico: 'turnos' },
       { id: 'cuotas', label: 'Cuotas', ico: 'cuotas' },
       { id: 'clientes', label: 'Clientes', ico: 'clientes' },
-      { id: 'planes', label: esModoProfe() ? 'Horarios' : 'Planes', ico: 'planes' },
+      { id: 'planes', label: 'Ajustes', ico: 'ajustes' },
       ...(CONTROL_PRO_ACTIVO ? [{ id: 'pro', label: 'Pro', ico: 'midia' }] : []),
     ];
     const novedades = state.data ? novedadesTurnos(state.data).length : 0;
@@ -2831,7 +2843,7 @@
     else if (state.adminTab === 'pro' && CONTROL_PRO_ACTIVO) body = renderAdminPro(data);
     else body = renderAdminClientes(data, formError, formNotice);
 
-    const titulos = { resumen: 'Hoy', asistencias: 'Turnos', cuotas: 'Cuotas', clientes: 'Clientes', planes: esModoProfe() ? 'Horarios' : 'Planes', pro: 'Pro' };
+    const titulos = { resumen: 'Hoy', asistencias: 'Turnos', cuotas: 'Cuotas', clientes: 'Clientes', planes: 'Ajustes', pro: 'Pro' };
     return `
       <div class="view" style="padding-bottom:40px; flex:1;">
         <div class="admin-head">
@@ -2942,9 +2954,17 @@
 
     const matricula = matriculaPrecio();
     const profe = esModoProfe(); // el profe solo ve el horario: nada de precios
+    // Cada tema va en una sección plegable; se recuerda cuáles están abiertas
+    const abierta = (id) => state.ajustesAbiertos[id] !== false;
+    const seccion = (id, titulo, bajada, contenido) => `
+        <details class="ajustes-sec" data-ajustes-sec="${id}" ${abierta(id) ? 'open' : ''}>
+          <summary><span class="ajustes-sec-titulo">${titulo}</span><span class="ajustes-sec-bajada">${bajada}</span></summary>
+          <div class="ajustes-sec-cuerpo">${contenido}</div>
+        </details>`;
 
     return `
-        ${profe ? '<p class="sub">Horario de los turnos.</p>' : '<p class="sub">Precios de los planes. Al guardar un precio, los clientes de ese plan pasan a pagarlo desde su próximo pago.</p>'}
+        <p class="sub">${profe ? 'Horario de los turnos.' : 'Todo lo que se puede cambiar de ORIGO, ordenado por tema. Tocá un título para abrirlo o cerrarlo.'}</p>
+        ${seccion('horarios', profe ? 'Horarios' : 'Horarios y cupo', profe ? 'Primer y último turno' : 'Primer y último turno, personas por turno', `
         ${(() => {
           const h = dosTurnosGeneral();
           const sel = (id, opciones, valor) => `<select id="${id}">${opciones.map(o => `<option value="${o}" ${o === valor ? 'selected' : ''}>${o}</option>`).join('')}</select>`;
@@ -2982,7 +3002,8 @@
           <button class="slot-btn" id="guardarHorarioBtn" style="width:100%;">Guardar horario</button>
           <div class="pago-detalle" style="margin-top:8px; line-height:1.5;">Vale hasta el domingo 13/12. Para un solo día, entrá a ese día en Turnos → "Cambiar horario".</div>
         </div>`}
-        ${profe ? '' : `        <div class="cuota-card">
+        ${profe ? '' : `
+        <div class="cuota-card">
           <div class="cuota-top">
             <div class="cuota-nombre">Cupo por turno</div>
             ${selectorCupoHtml('cupoGeneralNum', cupoGeneral())}
@@ -2990,6 +3011,8 @@
           <div class="pago-detalle" style="line-height:1.5; margin-bottom:10px;">Cuántas personas entran en cada turno, todos los días. Para cambiarlo solo un día, entrá a ese día en Turnos.</div>
           <button class="slot-btn" id="guardarCupoGeneralBtn" style="width:100%;">Guardar cupo</button>
         </div>
+        `}`)}
+        ${profe ? '' : seccion('precios', 'Precios y cuotas', 'Planes, matrícula, plazo de pago', `
         ${planesHtml}
         <div class="cuota-card">
           <div class="cuota-top">
@@ -3032,12 +3055,17 @@
           </div>`).join('')}
         </div>` : '';
         })()}
+        <div class="banner" style="border-color:var(--line); background:var(--surface-2); margin-top:16px;">
+          <b style="color:var(--text-muted);">Ojo</b>Cambiar un precio no modifica los pagos ya registrados ni la cuota de quienes tienen una cuota especial.
+        </div>
+        `)}
+        ${profe ? '' : seccion('equipo', 'Profes', 'Quién entra con «Acceso profe»', `
         ${(() => {
           const lista = listaProfes();
           return `
         <div class="cuota-card" style="margin-top:10px;">
           <div class="cuota-top">
-            <div class="cuota-nombre">Profes</div>
+            <div class="cuota-nombre">Profes cargados</div>
             <span class="pill ${lista.length ? 'pill-green' : 'pill-amber'}">${lista.length ? lista.length + (lista.length === 1 ? ' profe' : ' profes') : 'Ninguno'}</span>
           </div>
           <div class="pago-detalle" style="line-height:1.5; margin-bottom:6px;">Entran con "Acceso profe" (abajo de la pantalla de ingreso), con su DNI y la clave que les pongas acá. Ven todo menos la recaudación: no ven lo cobrado del mes; en esta pestaña solo ven el horario de apertura (no los precios, el cupo ni esta lista), y no descargan historiales ni copias de seguridad. Pueden cobrar.</div>
@@ -3056,9 +3084,7 @@
           <button class="slot-btn" id="guardarProfeBtn" style="width:100%;">Agregar profe o cambiarle la clave</button>
         </div>`;
         })()}
-        <div class="banner" style="border-color:var(--line); background:var(--surface-2); margin-top:16px;">
-          <b style="color:var(--text-muted);">Ojo</b>Cambiar un precio no modifica los pagos ya registrados ni la cuota de quienes tienen una cuota especial.
-        </div>`}
+        `)}
     `;
   }
 
@@ -4438,19 +4464,39 @@
   const CLAVE_NOVEDADES = 'origo_novedades_vistas';
   const NOVEDADES_DIAS_MAX = 7;
 
+  // "Ya las vi" se guarda en dos lugares: en el navegador (vale para este
+  // dispositivo) y en la base, en "config" (por si el celular borra lo del
+  // navegador al cerrar la app). Vale la marca más nueva de las dos. El
+  // administrador y cada profe tienen su propia marca.
+  const CLAVE_NOVEDADES_CFG = 'novedadesvistas_';
+  function sufijoNovedades() { return state.profeDni ? 'profe' + state.profeDni : 'admin'; }
+  function claveNovedadesLocal() { return state.profeDni ? CLAVE_NOVEDADES + '_' + sufijoNovedades() : CLAVE_NOVEDADES; }
   function novedadesVistasHasta() {
-    if (state.novedadesDesde) return state.novedadesDesde;
     let guardado = 0;
-    try { guardado = parseInt(localStorage.getItem(CLAVE_NOVEDADES), 10) || 0; } catch (e) {}
+    try { guardado = parseInt(localStorage.getItem(claveNovedadesLocal()), 10) || 0; } catch (e) {}
+    const cfg = state.data && state.data.config;
+    const fila = cfg ? cfg.find(c => c.clave === CLAVE_NOVEDADES_CFG + sufijoNovedades()) : null;
+    const enBase = fila ? Number(fila.valor) * 1000 : 0; // en la base va en segundos
+    const desde = Math.max(state.novedadesDesde || 0, guardado, enBase);
     // Primera vez en este dispositivo: se empieza a contar desde ahora
-    state.novedadesDesde = guardado > 0 ? guardado : Date.now();
-    if (!guardado) { try { localStorage.setItem(CLAVE_NOVEDADES, String(state.novedadesDesde)); } catch (e) {} }
+    state.novedadesDesde = desde > 0 ? desde : Date.now();
+    if (!guardado || guardado < state.novedadesDesde) { try { localStorage.setItem(claveNovedadesLocal(), String(state.novedadesDesde)); } catch (e) {} }
     return state.novedadesDesde;
   }
 
-  function marcarNovedadesVistas() {
-    state.novedadesDesde = Date.now();
-    try { localStorage.setItem(CLAVE_NOVEDADES, String(state.novedadesDesde)); } catch (e) {}
+  // Marca como vistas todas las novedades de la lista. La marca queda en la más
+  // nueva de la lista (o ahora, si es más tarde): así no vuelven a aparecer
+  // aunque la hora que guarda la base no coincida con la del celular.
+  function marcarNovedadesVistas(lista) {
+    const masNueva = (lista || []).reduce((m, e) => Math.max(m, e.t || 0), 0);
+    state.novedadesDesde = Math.max(Date.now(), masNueva) + 1000;
+    try { localStorage.setItem(claveNovedadesLocal(), String(state.novedadesDesde)); } catch (e) {}
+    const clave = CLAVE_NOVEDADES_CFG + sufijoNovedades();
+    const valor = Math.ceil(state.novedadesDesde / 1000);
+    const fila = state.data && state.data.config.find(c => c.clave === clave);
+    if (fila) fila.valor = valor; else if (state.data) state.data.config.push({ clave, valor });
+    (fila ? sb.from('config').update({ valor }).eq('clave', clave) : sb.from('config').insert({ clave, valor }))
+      .then(res => { if (res.error) console.error('No se pudo guardar "Ya las vi" en la base:', res.error); });
   }
 
   function novedadesTurnos(data) {
@@ -4949,7 +4995,7 @@
       const destino = document.querySelector(`[data-th="${el.dataset.irHora}"]`);
       if (destino) destino.scrollIntoView({ block: 'center' });
     });
-    on('#novedadesVistasBtn', () => { marcarNovedadesVistas(); renderApp(); });
+    on('#novedadesVistasBtn', () => { marcarNovedadesVistas(novedadesTurnos(state.data)); renderApp(); });
     const fechaInput = document.getElementById('asistFechaInput');
     if (fechaInput) fechaInput.onchange = (e) => { if (e.target.value) { state.asistenciasFecha = e.target.value; cerrar(); renderApp(); } };
 
@@ -6003,6 +6049,9 @@
       }
 
       if (state.adminTab === 'planes') {
+        root.querySelectorAll('[data-ajustes-sec]').forEach(d => {
+          d.addEventListener('toggle', () => { state.ajustesAbiertos[d.dataset.ajustesSec] = d.open; });
+        });
         const cupoBtn = document.getElementById('guardarCupoGeneralBtn');
         if (cupoBtn) cupoBtn.onclick = async () => {
           cupoBtn.disabled = true;
@@ -6434,6 +6483,7 @@
     state.adminFormError = '';
     state.adminFormNotice = '';
     state.profeDni = null;
+    state.novedadesDesde = 0;
     state.mode = 'admin';
     state.adminTab = 'resumen';
     avisarNovedades(); // toma nota de lo que ya había, para avisar solo lo que llegue después
@@ -6464,6 +6514,7 @@
     state.adminFormNotice = '';
     state.verMontos = false;
     state.profeDni = dni;
+    state.novedadesDesde = 0;
     state.profeDniEscrito = '';
     state.mode = 'admin';
     state.adminTab = 'resumen';
